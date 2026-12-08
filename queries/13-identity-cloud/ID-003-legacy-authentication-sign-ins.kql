@@ -1,0 +1,23 @@
+// ========================================================================================
+// ID:          ID-003
+// Title:       Legacy authentication sign-ins
+// Tactic:      Identity and Cloud (Entra ID / M365)
+// MITRE:       T1078.004, T1110
+// Platform:    Sentinel
+// Tables:      SigninLogs
+// Description: Sign-in attempts using protocols that cannot enforce MFA (IMAP, POP, SMTP
+//              AUTH, ActiveSync, EWS basic, other clients), with success counts. Successful
+//              legacy auth is a common gap exploited by password spraying.
+// Tuning:      Block legacy auth with Conditional Access and use this hunt to find the
+//              remaining stragglers.
+// Reference:   https://attack.mitre.org/techniques/T1078/004/
+// Reference:   https://attack.mitre.org/techniques/T1110/
+// ========================================================================================
+
+let lookback = 7d;
+SigninLogs
+| where TimeGenerated > ago(lookback)
+| where ClientAppUsed in ("Exchange ActiveSync","IMAP4","POP3","Authenticated SMTP","Other clients","Exchange Web Services","AutoDiscover","MAPI Over HTTP","Offline Address Book","Outlook Anywhere (RPC over HTTP)","Exchange Online PowerShell","Reporting Web Services","Universal Outlook")
+| summarize Attempts = count(), Successes = countif(ResultType == "0"), IPs = make_set(IPAddress, 10), UserAgents = make_set(UserAgent, 5)
+    by UserPrincipalName, ClientAppUsed
+| order by Successes desc, Attempts desc

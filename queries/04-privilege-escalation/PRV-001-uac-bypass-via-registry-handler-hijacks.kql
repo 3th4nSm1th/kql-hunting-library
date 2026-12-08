@@ -1,0 +1,25 @@
+// ========================================================================================
+// ID:          PRV-001
+// Title:       UAC bypass via registry handler hijacks
+// Tactic:      Privilege Escalation
+// MITRE:       T1548.002
+// Platform:    Defender XDR
+// Tables:      DeviceRegistryEvents
+// Description: Writes to shell\open\command handlers for ms-settings, mscfile, exefile,
+//              Folder and related ProgIDs, the per-user windir environment override
+//              (SilentCleanup bypass) and the control.exe App Paths key. These are the
+//              classic fileless UAC bypasses for fodhelper, eventvwr, sdclt and friends.
+// Tuning:      Legitimate writes to these keys are very rare; nearly every hit warrants
+//              review.
+// Reference:   https://attack.mitre.org/techniques/T1548/002/
+// ========================================================================================
+
+let lookback = 30d;
+DeviceRegistryEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("RegistryValueSet","RegistryKeyCreated")
+| where RegistryKey matches regex @"(?i)\\Software\\Classes\\(ms-settings|mscfile|exefile|Folder|Launcher\.SystemSettings|AppX82a6gwre4fdg3bt635tn5ctqjf8msdd2)\\shell\\open\\command"
+     or (RegistryKey matches regex @"(?i)^HKEY_CURRENT_USER\\.*\\Environment$" and RegistryValueName =~ "windir")
+     or RegistryKey matches regex @"(?i)\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\control\.exe"
+| project Timestamp, DeviceName, ActionType, RegistryKey, RegistryValueName, RegistryValueData, InitiatingProcessFileName, InitiatingProcessCommandLine, InitiatingProcessAccountName
+| order by Timestamp desc

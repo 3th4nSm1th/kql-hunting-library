@@ -1,0 +1,21 @@
+// ========================================================================================
+// ID:          DEF-012
+// Title:       Security and logging services stopped, disabled or killed
+// Tactic:      Defense Evasion
+// MITRE:       T1562.001, T1489
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: sc, net, taskkill, Stop-Service and Set-Service targeting Defender,
+//              firewall, event log, Sysmon, third-party EDR and log forwarders.
+// Tuning:      Agent upgrades stop their own services; exclude the vendor updater as
+//              parent.
+// Reference:   https://attack.mitre.org/techniques/T1562/001/
+// Reference:   https://attack.mitre.org/techniques/T1489/
+// ========================================================================================
+
+let lookback = 30d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where ProcessCommandLine matches regex @"(?i)(sc(\.exe)?\W*\s+(stop|config|delete)|net1?(\.exe)?\W*\s+stop|taskkill(\.exe)?\W*.*/im|Stop-Service|Set-Service.*-StartupType\s+Disabled|Stop-Process\s+.*-Name).*\b(WinDefend|Sense|WdNisSvc|WdFilter|WdBoot|MsMpEng|MsMpSvc|SecurityHealthService|wscsvc|MpsSvc|EventLog|Sysmon\d*|CSFalconService|CSAgent|CylanceSvc|SentinelAgent|SAVService|SophosHealth|ekrn|cbdefense|RepMgr|xagt|elastic-agent|winlogbeat|splunkd|SplunkForwarder|nxlog|TaniumClient|MBAMService)\b"
+| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName, InitiatingProcessCommandLine
+| order by Timestamp desc

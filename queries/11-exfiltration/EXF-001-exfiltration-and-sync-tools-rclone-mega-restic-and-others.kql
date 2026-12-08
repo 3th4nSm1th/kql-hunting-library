@@ -1,0 +1,26 @@
+// ========================================================================================
+// ID:          EXF-001
+// Title:       Exfiltration and sync tools (rclone, MEGA, restic and others)
+// Tactic:      Exfiltration
+// MITRE:       T1567.002, T1048
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: Execution of rclone, MEGAsync/MEGAcmd, restic, WinSCP, FileZilla, PSCP,
+//              croc, azcopy, gsutil and similar tools, plus rclone-style flags even when
+//              the binary is renamed. rclone is the most common exfiltration tool in
+//              ransomware intrusions.
+// Tuning:      IT may use WinSCP or azcopy legitimately; restrict to unusual hosts and
+//              accounts.
+// Reference:   https://attack.mitre.org/techniques/T1567/002/
+// Reference:   https://attack.mitre.org/techniques/T1048/
+// ========================================================================================
+
+let lookback = 30d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where FileName in~ ("rclone.exe","megasync.exe","megacmd.exe","mega-cmd-server.exe","restic.exe","winscp.exe","filezilla.exe","pscp.exe","psftp.exe","croc.exe","azcopy.exe","gsutil.exe","s3browser.exe","cyberduck.exe","goodsync.exe","freefilesync.exe")
+     or ProcessVersionInfoOriginalFileName =~ "rclone.exe"
+     or ProcessCommandLine matches regex @"(?i)--transfers\s+\d+|--multi-thread-streams|--ignore-existing|--no-check-certificate.*\s(copy|sync)\s|\s(mega|s3|ftp|sftp|webdav):[^\\]|rclone\.conf"
+| summarize Executions = count(), Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 10), Commands = make_set(ProcessCommandLine, 10), FirstSeen = min(Timestamp)
+    by FileName, AccountName
+| order by FirstSeen desc

@@ -1,0 +1,168 @@
+#### ID: DISC-001
+Title: Privileged group enumeration
+MITRE: T1069.002, T1069.001
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: net, PowerShell and dsquery commands listing members of Domain Admins, Enterprise Admins, local Administrators and other privileged groups. Early-stage reconnaissance after initial access.
+Tuning: Helpdesk staff run some of these; focus on workstations of non-IT users and unusual parent processes.
+----
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where FileName in~ ("net.exe","net1.exe","powershell.exe","pwsh.exe","dsquery.exe")
+| where ProcessCommandLine matches regex @"(?i)group\s+\W?(domain admins|enterprise admins|schema admins|administrators|domain controllers|exchange trusted subsystem|key admins)\W?.*/do(main)?|localgroup\s+\W?administrators|Get-ADGroupMember.*admin|Get-NetGroupMember|Get-DomainGroupMember|dsquery\s+group"
+| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+| order by Timestamp desc
+
+#### ID: DISC-002
+Title: Domain trust and domain controller discovery
+MITRE: T1482, T1018
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: nltest trust and DC listing, Get-ADTrust/Get-DomainTrust, .NET GetCurrentDomain calls, dsquery for servers or trusts, and net view/group /domain. Seen in almost every ransomware precursor playbook.
+Tuning: Domain-join and troubleshooting scripts may call nltest /dsgetdc; the others are uncommon on user endpoints.
+----
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where ProcessCommandLine matches regex @"(?i)nltest(\.exe)?\W*\s+/(domain_trusts|dclist|dsgetdc|all_trusts|trusted_domains|parentdomain)|Get-ADTrust|Get-DomainTrust|Get-NetDomainTrust|Get-ForestTrust|DirectoryServices\.ActiveDirectory\.(Domain|Forest)\]::GetCurrent|dsquery\s+(server|\*.*trustedDomain)|net1?\s+(view|group)\s+/domain"
+| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+| order by Timestamp desc
+
+#### ID: DISC-003
+Title: Bursts of host reconnaissance commands
+MITRE: T1082, T1016, T1033, T1057, T1049
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: Five or more distinct reconnaissance binaries (whoami, ipconfig, systeminfo, net, nltest, tasklist, quser, arp, netstat and others) launched by the same parent process within ten minutes. Hands-on-keyboard attackers and beacons tend to run these in quick succession.
+Tuning: Inventory and support tools trip this; exclude by InitiatingProcessFileName after review.
+----
+let lookback = 1d;
+let reconBins = dynamic(["whoami.exe","ipconfig.exe","systeminfo.exe","net.exe","net1.exe","nltest.exe","tasklist.exe","quser.exe","query.exe","arp.exe","route.exe","netstat.exe","hostname.exe","nslookup.exe","qwinsta.exe","wmic.exe","sc.exe","dsquery.exe","klist.exe","cmdkey.exe","netsh.exe","getmac.exe","fsutil.exe","set.exe","ver.exe"]);
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where FileName in~ (reconBins)
+| summarize DistinctTools = dcount(FileName), Tools = make_set(FileName), CommandLines = make_set(ProcessCommandLine, 30),
+            Start = min(Timestamp), End = max(Timestamp)
+    by DeviceName, AccountName, InitiatingProcessFileName, InitiatingProcessId, bin(Timestamp, 10m)
+| where DistinctTools >= 5
+| order by DistinctTools desc
+
+#### ID: DISC-004
+Title: Active Directory reconnaissance tools
+MITRE: T1087.002, T1069.002, T1482
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: AdFind, SharpHound/BloodHound, ADExplorer, ADRecon, PingCastle, ldapdomaindump and PowerView cmdlets, by file name, original file name or arguments.
+Tuning: Security teams run PingCastle and BloodHound for audits; tag those accounts or devices.
+----
+let lookback = 30d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where FileName in~ ("adfind.exe","sharphound.exe","bloodhound.exe","adexplorer.exe","adexplorer64.exe","adrecon.exe","pingcastle.exe","ldapdomaindump.exe","soaphound.exe","azurehound.exe")
+     or ProcessVersionInfoOriginalFileName in~ ("AdFind.exe","ADExplorer.exe","SharpHound.exe")
+     or ProcessCommandLine matches regex @"(?i)Invoke-BloodHound|SharpHound|-CollectionMethod|Get-DomainUser|Get-NetUser|Get-DomainComputer|Get-NetComputer|Find-LocalAdminAccess|Invoke-UserHunter|Get-DomainGPO|adfind.*(-f\s|-sc\s|objectcategory|trustdmp|dcmodes|adinfo)|ADRecon|PowerView"
+| project Timestamp, DeviceName, AccountName, FileName, FolderPath, ProcessCommandLine, InitiatingProcessFileName, SHA256
+| order by Timestamp desc
+
+#### ID: DISC-005
+Title: High-value LDAP queries from endpoints
+MITRE: T1087.002, T1558.003, T1558.004
+Platform: Defender XDR
+Tables: DeviceEvents
+Description: LdapSearch telemetry with filters for SPNs (kerberoast targeting), adminCount=1, pre-auth disabled, unconstrained or constrained delegation, RBCD attributes, LAPS passwords, GPO containers, trusts and domain controllers.
+Tuning: Management tools and Exchange query some of these; rare initiating processes on user workstations are the strongest leads.
+----
+let lookback = 7d;
+DeviceEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "LdapSearch"
+| extend AF = parse_json(AdditionalFields)
+| extend SearchFilter = tostring(AF.SearchFilter), AttributeList = tostring(AF.AttributeList), DistinguishedName = tostring(AF.DistinguishedName)
+| where SearchFilter matches regex @"(?i)serviceprincipalname=\*|admincount=1|userAccountControl:1\.2\.840\.113556\.1\.4\.803:=(4194304|524288|8192|16777216)|msDS-AllowedToDelegateTo|msDS-AllowedToActOnBehalfOfOtherIdentity|ms-Mcs-AdmPwd|msLAPS-Password|objectCategory=(groupPolicyContainer|trustedDomain)|primaryGroupID=516"
+| summarize Queries = count(), Filters = make_set(SearchFilter, 20), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    by DeviceName, InitiatingProcessFileName, InitiatingProcessAccountName
+| order by Queries desc
+
+#### ID: DISC-006
+Title: Internal network scanning
+MITRE: T1046
+Platform: Defender XDR
+Tables: DeviceNetworkEvents
+Description: A single process on one device connecting to 50 or more internal IPs or 25 or more distinct ports within fifteen minutes. Catches port scanners, worm-like spread and SMB/RDP sweeps.
+Tuning: Vulnerability scanners, monitoring servers and SCCM will hit; exclude them by DeviceName.
+----
+let lookback = 1d;
+DeviceNetworkEvents
+| where Timestamp > ago(lookback)
+| where RemoteIPType == "Private"
+| where ActionType in ("ConnectionSuccess","ConnectionFailed","ConnectionAttempt")
+| summarize Targets = dcount(RemoteIP), Ports = dcount(RemotePort), PortSample = make_set(RemotePort, 30),
+            Failed = countif(ActionType == "ConnectionFailed"), Total = count()
+    by DeviceName, InitiatingProcessFileName, bin(Timestamp, 15m)
+| where Targets >= 50 or Ports >= 25
+| order by Targets desc
+
+#### ID: DISC-007
+Title: Network share enumeration
+MITRE: T1135
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: net view and net share, PowerView share finders, Snaffler and SharpShares. Attackers map file shares to find data for collection and targets for ransomware.
+Tuning: net view on a single host is low signal; tool names like Snaffler are high signal.
+----
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where ProcessCommandLine matches regex @"(?i)net1?(\.exe)?\W*\s+(view|share)\b|Invoke-ShareFinder|Find-DomainShare|Find-InterestingDomainShareFile|Get-SmbShare\s+-CimSession|Snaffler|SharpShares"
+| summarize Executions = count(), Commands = make_set(ProcessCommandLine, 20), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    by DeviceName, AccountName, InitiatingProcessFileName
+| order by Executions desc
+
+#### ID: DISC-008
+Title: Security software discovery
+MITRE: T1518.001
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: Queries against SecurityCenter2, Defender status cmdlets, tasklist piped into findstr for EDR names, sc query for security services, filter driver listing with fltmc, and firewall state checks. Attackers check what is watching before acting.
+Tuning: Health check scripts may query Defender status; exclude by parent.
+----
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where ProcessCommandLine matches regex @"(?i)root\\SecurityCenter2|AntiVirusProduct|Get-MpComputerStatus|Get-MpPreference|findstr.*(defender|sentinel|crowdstrike|falcon|cylance|carbon|sophos|symantec|mcafee|eset|kaspersky|msmpeng|sense|tanium)|sc(\.exe)?\W*\s+query\s+.*(windefend|sense|csagent|sentinel)|fltmc(\.exe)?\W*(\s+(instances|filters))?\s*$|netsh\s+advfirewall\s+show"
+| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+| order by Timestamp desc
+
+#### ID: DISC-009
+Title: SAMR enumeration against domain controllers
+MITRE: T1087.002, T1069.002
+Platform: Defender XDR (Defender for Identity)
+Tables: IdentityQueryEvents
+Description: Sources issuing 20 or more SAMR queries in an hour, a footprint of net user/group /domain at scale, BloodHound session collection and similar tools.
+Tuning: Management servers and some identity tools perform routine SAMR lookups.
+----
+let lookback = 7d;
+IdentityQueryEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "SAMR query"
+| summarize Queries = count(), QueryTypes = make_set(QueryType), Objects = make_set(QueryTarget, 25), DCs = make_set(DestinationDeviceName, 5)
+    by DeviceName, IPAddress, AccountName, bin(Timestamp, 1h)
+| where Queries >= 20
+| order by Queries desc
+
+#### ID: DISC-010
+Title: Account and privilege discovery
+MITRE: T1087.001, T1087.002, T1033
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: net user /domain, whoami /all /priv /groups, Get-ADUser -Filter *, Get-LocalUser and session queries, grouped per user and device.
+Tuning: whoami alone is common; multiple variants from one parent is more interesting.
+----
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where ProcessCommandLine matches regex @"(?i)net1?(\.exe)?\W*\s+(user|accounts)\b.*/do(main)?|whoami(\.exe)?\W*\s+/(all|priv|groups)|Get-ADUser\s+-Filter\s+\*|Get-LocalUser|\bquser\b|query\s+user"
+| summarize Executions = count(), Commands = make_set(ProcessCommandLine, 20), FirstSeen = min(Timestamp)
+    by DeviceName, AccountName, InitiatingProcessFileName
+| order by Executions desc

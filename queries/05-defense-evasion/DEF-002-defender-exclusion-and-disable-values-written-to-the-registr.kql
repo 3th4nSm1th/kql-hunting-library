@@ -1,0 +1,23 @@
+// ========================================================================================
+// ID:          DEF-002
+// Title:       Defender exclusion and disable values written to the registry
+// Tactic:      Defense Evasion
+// MITRE:       T1562.001
+// Platform:    Defender XDR
+// Tables:      DeviceRegistryEvents
+// Description: New path, extension, process or IP exclusions under the Defender Exclusions
+//              keys (the excluded item is the value name) and Disable* policy values under
+//              Windows Defender policy keys.
+// Tuning:      Compare against your documented exclusion baseline; anything excluding Temp,
+//              Public, Downloads or a whole drive is high risk.
+// Reference:   https://attack.mitre.org/techniques/T1562/001/
+// ========================================================================================
+
+let lookback = 30d;
+DeviceRegistryEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("RegistryValueSet","RegistryKeyCreated")
+| where RegistryKey matches regex @"(?i)\\Windows Defender\\Exclusions\\(Paths|Extensions|Processes|IpAddresses|TemporaryPaths)"
+     or (RegistryKey matches regex @"(?i)\\Policies\\Microsoft\\Windows Defender(\\Real-Time Protection|\\Spynet)?$" and RegistryValueName matches regex @"(?i)^(Disable|SpynetReporting|SubmitSamplesConsent)")
+| project Timestamp, DeviceName, ActionType, RegistryKey, ExcludedItemOrValue = RegistryValueName, RegistryValueData, InitiatingProcessFileName, InitiatingProcessCommandLine, InitiatingProcessAccountName
+| order by Timestamp desc

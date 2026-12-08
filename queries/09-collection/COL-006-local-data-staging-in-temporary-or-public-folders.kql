@@ -1,0 +1,27 @@
+// ========================================================================================
+// ID:          COL-006
+// Title:       Local data staging in temporary or public folders
+// Tactic:      Collection
+// MITRE:       T1074.001
+// Platform:    Defender XDR
+// Tables:      DeviceFileEvents
+// Description: A single process creating 100 or more files of five or more file types in
+//              one staging directory (Public, ProgramData, Windows\Temp, PerfLogs, Recycle
+//              Bin, user Temp) within an hour. Looks like data being gathered before
+//              archiving or exfiltration.
+// Tuning:      Installers unpack many files into Temp; exclude msiexec and known setup
+//              programs.
+// Reference:   https://attack.mitre.org/techniques/T1074/001/
+// ========================================================================================
+
+let lookback = 1d;
+DeviceFileEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("FileCreated","FileRenamed")
+| where FolderPath matches regex @"(?i)^c:\\(users\\public|programdata|windows\\temp|perflogs|\$recycle\.bin|users\\[^\\]+\\appdata\\local\\temp)\\"
+| where InitiatingProcessFileName !in~ ("msiexec.exe","TiWorker.exe","setup.exe","MsMpEng.exe")
+| extend Dir = tostring(parse_path(FolderPath).DirectoryPath), Ext = tolower(tostring(split(FileName, ".")[-1]))
+| summarize Files = count(), Extensions = dcount(Ext), ExtSample = make_set(Ext, 20), FileSample = make_set(FileName, 20)
+    by DeviceName, Dir, InitiatingProcessFileName, bin(Timestamp, 1h)
+| where Files >= 100 and Extensions >= 5
+| order by Files desc

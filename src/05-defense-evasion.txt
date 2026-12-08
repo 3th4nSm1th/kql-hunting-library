@@ -1,0 +1,278 @@
+#### ID: DEF-001
+Title: Microsoft Defender tampering from the command line
+MITRE: T1562.001
+Platform: Defender XDR
+Tables: DeviceProcessEvents, DeviceEvents
+Description: Set-MpPreference and Add-MpPreference calls that disable protections or add exclusions, registry edits disabling Defender, MpCmdRun definition removal, and Defender TamperingAttempt events.
+Tuning: Exclusion changes made by your management platform (Intune, GPO, SCCM) appear here; verify against approved baselines.
+----
+let lookback = 30d;
+union
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where ProcessCommandLine matches regex @"(?i)(Set|Add)-MpPreference.*(-Disable\w+\s+(\$true|1)|-Exclusion(Path|Extension|Process|IpAddress)|-(MAPSReporting|SubmitSamplesConsent|PUAProtection|EnableControlledFolderAccess)\s+(0|Disabled))"
+         or ProcessCommandLine matches regex @"(?i)Windows Defender.*(DisableAntiSpyware|DisableRealtimeMonitoring|DisableBehaviorMonitoring|DisableIOAVProtection|DisableAntiVirus)"
+         or ProcessCommandLine matches regex @"(?i)MpCmdRun(\.exe)?\W*.*-RemoveDefinitions"
+    | project Timestamp, DeviceName, Signal = "CommandLine", Detail = ProcessCommandLine, Account = AccountName, InitiatingProcessFileName
+),
+(
+    DeviceEvents
+    | where Timestamp > ago(lookback)
+    | where ActionType == "TamperingAttempt"
+    | project Timestamp, DeviceName, Signal = "TamperingAttempt", Detail = tostring(AdditionalFields), Account = InitiatingProcessAccountName, InitiatingProcessFileName
+)
+| order by Timestamp desc
+
+#### ID: DEF-002
+Title: Defender exclusion and disable values written to the registry
+MITRE: T1562.001
+Platform: Defender XDR
+Tables: DeviceRegistryEvents
+Description: New path, extension, process or IP exclusions under the Defender Exclusions keys (the excluded item is the value name) and Disable* policy values under Windows Defender policy keys.
+Tuning: Compare against your documented exclusion baseline; anything excluding Temp, Public, Downloads or a whole drive is high risk.
+----
+let lookback = 30d;
+DeviceRegistryEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("RegistryValueSet","RegistryKeyCreated")
+| where RegistryKey matches regex @"(?i)\\Windows Defender\\Exclusions\\(Paths|Extensions|Processes|IpAddresses|TemporaryPaths)"
+     or (RegistryKey matches regex @"(?i)\\Policies\\Microsoft\\Windows Defender(\\Real-Time Protection|\\Spynet)?$" and RegistryValueName matches regex @"(?i)^(Disable|SpynetReporting|SubmitSamplesConsent)")
+| project Timestamp, DeviceName, ActionType, RegistryKey, ExcludedItemOrValue = RegistryValueName, RegistryValueData, InitiatingProcessFileName, InitiatingProcessCommandLine, InitiatingProcessAccountName
+| order by Timestamp desc
+
+#### ID: DEF-003
+Title: Event log clearing and audit policy tampering
+MITRE: T1070.001, T1562.002
+Platform: Defender XDR
+Tables: DeviceProcessEvents, DeviceEvents
+Description: wevtutil cl/sl, Clear-EventLog, Remove-EventLog, auditpol clear/remove/disable, plus endpoint telemetry for security log clears and audit policy modifications.
+Tuning: In Sentinel, also check SecurityEvent 1102 (security log cleared) and System 104 (log cleared).
+----
+let lookback = 30d;
+union
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where ProcessCommandLine matches regex @"(?i)wevtutil(\.exe)?\W*\s+(cl|clear-log|sl\s+\S+\s+/e:false)\b|Clear-EventLog|Remove-EventLog|Limit-EventLog|auditpol(\.exe)?\W*\s+/(clear|remove)|auditpol.*(/success|/failure):disable|EventLog.*\.Clear\(\)"
+    | project Timestamp, DeviceName, Signal = "CommandLine", Detail = ProcessCommandLine, Account = AccountName, InitiatingProcessFileName
+),
+(
+    DeviceEvents
+    | where Timestamp > ago(lookback)
+    | where ActionType in ("SecurityLogCleared","AuditPolicyModification")
+    | project Timestamp, DeviceName, Signal = ActionType, Detail = tostring(AdditionalFields), Account = InitiatingProcessAccountName, InitiatingProcessFileName
+)
+| order by Timestamp desc
+
+#### ID: DEF-004
+Title: Renamed system and attacker tool binaries
+MITRE: T1036.003
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: Processes whose PE OriginalFileName identifies a LOLBin or common attacker tool (PowerShell, rundll32, certutil, PsExec, ProcDump, rclone, AdFind and others) while the on-disk file name is different. Renaming is a cheap way to slip past name-based detections.
+Tuning: Versioned copies like procdump64.exe are handled by the prefix check. Some vendors bundle renamed 7-Zip or curl; exclude by FolderPath.
+----
+let lookback = 7d;
+let watched = dynamic(["cmd","powershell","pwsh","rundll32","regsvr32","mshta","certutil","wmic","cscript","wscript","msbuild","psexec","psexesvc","procdump","bitsadmin","schtasks","reg","net","net1","rclone","7z","7za","nltest","vssadmin","wevtutil","installutil","regasm","curl","adfind","mimikatz","plink","ngrok","nanodump","sdelete"]);
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where isnotempty(ProcessVersionInfoOriginalFileName)
+| extend OrigBase = tolower(tostring(split(ProcessVersionInfoOriginalFileName, ".")[0])),
+         FileBase = tolower(tostring(split(FileName, ".")[0]))
+| where OrigBase in (watched) and OrigBase != FileBase and not(FileBase startswith OrigBase)
+| summarize Executions = count(), Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 10), Paths = make_set(FolderPath, 10), SampleCmd = take_any(ProcessCommandLine)
+    by ProcessVersionInfoOriginalFileName, FileName, SHA1
+| order by Devices asc
+
+#### ID: DEF-005
+Title: System process names running from the wrong location or misspelled
+MITRE: T1036.005
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: svchost, lsass, csrss, services, winlogon, explorer and other core process names executing outside System32/SysWOW64 (or C:\Windows for explorer), plus common typosquats such as scvhost and lsasss.
+Tuning: Very low noise. Some backup and imaging tools stage copies of system binaries; verify the hash.
+----
+let lookback = 7d;
+let sysProcs = dynamic(["svchost.exe","lsass.exe","csrss.exe","smss.exe","wininit.exe","winlogon.exe","services.exe","spoolsv.exe","taskhostw.exe","dllhost.exe","conhost.exe","lsm.exe","rundll32.exe","searchindexer.exe","runtimebroker.exe","sihost.exe","ctfmon.exe","explorer.exe"]);
+let typos = dynamic(["scvhost.exe","svchosts.exe","svch0st.exe","svhost.exe","lsasss.exe","lssas.exe","isass.exe","lsas.exe","csrsss.exe","crss.exe","winlogin.exe","expl0rer.exe","explorer32.exe","explore.exe","rundl32.exe","rundll.exe","taskhost32.exe","spoolsvc.exe","dIlHost.exe"]);
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where (FileName in~ (sysProcs)
+          and not(FolderPath matches regex @"(?i)^c:\\windows\\(system32|syswow64|winsxs|servicing)\\")
+          and not(FileName =~ "explorer.exe" and FolderPath =~ @"C:\Windows\explorer.exe"))
+     or FileName in~ (typos)
+| summarize Executions = count(), Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 10), SampleCmd = take_any(ProcessCommandLine), Parents = make_set(InitiatingProcessFileName, 5)
+    by FileName, FolderPath, SHA1
+| order by Devices asc
+
+#### ID: DEF-006
+Title: Certutil encode, decode and download abuse
+MITRE: T1140, T1105
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: certutil used to base64/hex decode or encode files, fetch URLs with urlcache or verifyctl, or split files. Attackers use it to smuggle payloads past content inspection.
+Tuning: PKI administrators use certutil heavily, but rarely with these switches.
+----
+let lookback = 30d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where FileName =~ "certutil.exe" or ProcessVersionInfoOriginalFileName =~ "CertUtil.exe"
+| where ProcessCommandLine matches regex @"(?i)\s[-/](decode|decodehex|encode|encodehex|urlcache|verifyctl|split)\b"
+| project Timestamp, DeviceName, AccountName, ProcessCommandLine, InitiatingProcessFileName, InitiatingProcessCommandLine
+| order by Timestamp desc
+
+#### ID: DEF-007
+Title: Host firewall disabled, rules added or port proxies created
+MITRE: T1562.004, T1090.001
+Platform: Defender XDR
+Tables: DeviceProcessEvents, DeviceRegistryEvents
+Description: netsh and PowerShell commands that turn off firewall profiles, add allow rules or create portproxy tunnels, and registry writes setting EnableFirewall to 0.
+Tuning: Application installers add firewall rules; focus on profile disables, portproxy and rules created by script hosts or shells.
+----
+let lookback = 30d;
+union
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where ProcessCommandLine matches regex @"(?i)netsh(\.exe)?\W*\s+(advfirewall\s+set\s+\S+\s+state\s+off|firewall\s+set\s+opmode\s+(mode=)?disable|advfirewall\s+firewall\s+add\s+rule|interface\s+portproxy\s+add)"
+         or ProcessCommandLine matches regex @"(?i)Set-NetFirewallProfile.*-Enabled\s+(\$false|False|0)|New-NetFirewallRule|Disable-NetFirewallRule"
+    | project Timestamp, DeviceName, Signal = "CommandLine", Detail = ProcessCommandLine, Account = AccountName, InitiatingProcessFileName
+),
+(
+    DeviceRegistryEvents
+    | where Timestamp > ago(lookback)
+    | where RegistryKey matches regex @"(?i)\\FirewallPolicy\\(StandardProfile|DomainProfile|PublicProfile)$" and RegistryValueName =~ "EnableFirewall" and RegistryValueData == "0"
+    | project Timestamp, DeviceName, Signal = "Registry", Detail = RegistryKey, Account = InitiatingProcessAccountName, InitiatingProcessFileName
+)
+| order by Timestamp desc
+
+#### ID: DEF-008
+Title: AMSI bypass and PowerShell downgrade attempts
+MITRE: T1562.001
+Platform: Defender XDR
+Tables: DeviceProcessEvents, DeviceRegistryEvents
+Description: Command lines referencing AmsiUtils, amsiInitFailed, AmsiScanBuffer and related strings, PowerShell launched with -Version 2 to avoid AMSI and script block logging, and deletion of AMSI provider registry keys.
+Tuning: Obfuscated bypasses will not match the literal strings; pair with EXE-001 decoded output.
+----
+let lookback = 30d;
+union
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where ProcessCommandLine has_any ("AmsiUtils","amsiInitFailed","AmsiScanBuffer","amsiContext","AmsiOpenSession","amsi.dll")
+         or (FileName in~ ("powershell.exe","pwsh.exe") and ProcessCommandLine matches regex @"(?i)\s[-/]v(ersion)?\s+2(\.0)?\b")
+    | project Timestamp, DeviceName, Signal = "CommandLine", Detail = ProcessCommandLine, Account = AccountName, InitiatingProcessFileName
+),
+(
+    DeviceRegistryEvents
+    | where Timestamp > ago(lookback)
+    | where RegistryKey matches regex @"(?i)\\Software\\Microsoft\\AMSI\\Providers" and ActionType in ("RegistryKeyDeleted","RegistryValueDeleted")
+    | project Timestamp, DeviceName, Signal = "AmsiProviderRemoved", Detail = RegistryKey, Account = InitiatingProcessAccountName, InitiatingProcessFileName
+)
+| order by Timestamp desc
+
+#### ID: DEF-009
+Title: Remote thread, APC and memory injection from suspicious sources
+MITRE: T1055
+Platform: Defender XDR
+Tables: DeviceEvents
+Description: Cross-process injection telemetry (CreateRemoteThread, QueueUserAPC, SetThreadContext, remote memory allocation, LSASS writes) where the injecting process is a script host, LOLBin or binary running from a user-writable path.
+Tuning: Security tools and accessibility software inject widely; they are excluded implicitly by the initiator filter.
+----
+let lookback = 7d;
+DeviceEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("CreateRemoteThreadApiCall","QueueUserApcRemoteApiCall","SetThreadContextRemoteApiCall","NtAllocateVirtualMemoryRemoteApiCall","WriteToLsassProcessMemory")
+| where InitiatingProcessFolderPath matches regex @"(?i)\\(AppData|Temp|Users\\Public|ProgramData|Downloads)\\"
+     or InitiatingProcessFileName in~ ("powershell.exe","pwsh.exe","rundll32.exe","regsvr32.exe","mshta.exe","wscript.exe","cscript.exe","msbuild.exe","installutil.exe","cmd.exe","regasm.exe")
+| summarize Events = count(), ActionTypes = make_set(ActionType), Targets = make_set(FileName, 20), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    by DeviceName, InitiatingProcessFileName, InitiatingProcessFolderPath, InitiatingProcessSHA1
+| order by Events desc
+
+#### ID: DEF-010
+Title: Self-deleting execution patterns
+MITRE: T1070.004
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: cmd.exe one-liners that wait with ping, timeout or choice and then delete a file, a common way malware and loaders remove themselves after execution.
+Tuning: Some uninstallers use the same trick; check what file is being deleted.
+----
+let lookback = 30d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where FileName =~ "cmd.exe"
+| where ProcessCommandLine matches regex @"(?i)(ping\s+(-n\s+\d+\s+)?(127\.0\.0\.1|localhost|1\.1\.1\.1|0\.0\.0\.0)|timeout\s+(/t\s+)?\d+|choice\s+/c).*(&|&&)\s*del\s"
+| project Timestamp, DeviceName, AccountName, ProcessCommandLine, InitiatingProcessFileName, InitiatingProcessFolderPath
+| order by Timestamp desc
+
+#### ID: DEF-011
+Title: Hiding files and weakening permissions with attrib and icacls
+MITRE: T1564.001, T1222.001
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: attrib setting hidden plus system attributes or hiding executables and scripts, and icacls deny rules or Everyone full-control grants (frequent before ransomware encryption).
+Tuning: Some installers hide their own folders; review the target path.
+----
+let lookback = 30d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where (FileName =~ "attrib.exe" and ProcessCommandLine matches regex @"(?i)\+h" and ProcessCommandLine matches regex @"(?i)\+s|\.(exe|dll|ps1|vbs|js|bat|lnk)\b")
+     or (FileName =~ "icacls.exe" and ProcessCommandLine matches regex @"(?i)/deny\s+\S+|/grant\s+(Everyone|\*S-1-1-0):\(?F")
+| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+| order by Timestamp desc
+
+#### ID: DEF-012
+Title: Security and logging services stopped, disabled or killed
+MITRE: T1562.001, T1489
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: sc, net, taskkill, Stop-Service and Set-Service targeting Defender, firewall, event log, Sysmon, third-party EDR and log forwarders.
+Tuning: Agent upgrades stop their own services; exclude the vendor updater as parent.
+----
+let lookback = 30d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where ProcessCommandLine matches regex @"(?i)(sc(\.exe)?\W*\s+(stop|config|delete)|net1?(\.exe)?\W*\s+stop|taskkill(\.exe)?\W*.*/im|Stop-Service|Set-Service.*-StartupType\s+Disabled|Stop-Process\s+.*-Name).*\b(WinDefend|Sense|WdNisSvc|WdFilter|WdBoot|MsMpEng|MsMpSvc|SecurityHealthService|wscsvc|MpsSvc|EventLog|Sysmon\d*|CSFalconService|CSAgent|CylanceSvc|SentinelAgent|SAVService|SophosHealth|ekrn|cbdefense|RepMgr|xagt|elastic-agent|winlogbeat|splunkd|SplunkForwarder|nxlog|TaniumClient|MBAMService)\b"
+| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName, InitiatingProcessCommandLine
+| order by Timestamp desc
+
+#### ID: DEF-013
+Title: DLL side-loading from user-writable folders
+MITRE: T1574.002
+Platform: Defender XDR
+Tables: DeviceImageLoadEvents, DeviceFileCertificateInfo
+Description: Processes running from user-writable folders that load an unsigned or untrusted DLL from their own directory, the pattern produced when a signed binary is copied next to a malicious DLL.
+Tuning: Portable apps and some per-user installers load DLLs from their own folder; low device counts and missing signers are the strongest leads.
+----
+let lookback = 7d;
+let userPaths = @"(?i)^c:\\(users\\[^\\]+\\(appdata|downloads|desktop|documents|music|pictures)|programdata|users\\public|windows\\temp|perflogs)\\";
+DeviceImageLoadEvents
+| where Timestamp > ago(lookback)
+| where InitiatingProcessFolderPath matches regex userPaths
+| extend ProcDir = tostring(parse_path(InitiatingProcessFolderPath).DirectoryPath), DllDir = tostring(parse_path(FolderPath).DirectoryPath)
+| where ProcDir =~ DllDir
+| join kind=leftouter (
+    DeviceFileCertificateInfo
+    | where Timestamp > ago(30d)
+    | summarize arg_max(Timestamp, Signer, IsSigned, IsTrusted) by SHA1
+    ) on SHA1
+| where isnull(IsSigned) or IsSigned == false or IsTrusted == false
+| summarize Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 5), FirstSeen = min(Timestamp)
+    by InitiatingProcessFileName, InitiatingProcessFolderPath, DllName = FileName, FolderPath, SHA1, Signer
+| order by Devices asc
+
+#### ID: DEF-014
+Title: Forensic artifact destruction
+MITRE: T1070, T1070.003
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: USN journal deletion, PowerShell history clearing or disabling, Prefetch deletion, and deletion of RDP, RecentDocs, UserAssist, ShellBags and BAM registry artifacts.
+Tuning: Privacy cleaners like CCleaner trigger some of these; still worth confirming on servers.
+----
+let lookback = 30d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where ProcessCommandLine matches regex @"(?i)fsutil(\.exe)?\W*\s+usn\s+deletejournal|ConsoleHost_history\.txt|Clear-History|Set-PSReadlineOption.+HistorySaveStyle\s+SaveNothing|\\Windows\\Prefetch\\|reg(\.exe)?\W*\s+delete\s+.*(Terminal Server Client|RecentDocs|UserAssist|Shell\\BagMRU|Shell\\Bags|bam\\State)"
+| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+| order by Timestamp desc

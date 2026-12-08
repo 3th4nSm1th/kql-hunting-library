@@ -1,0 +1,23 @@
+// ========================================================================================
+// ID:          ID-004
+// Title:       Device code flow sign-ins
+// Tactic:      Identity and Cloud (Entra ID / M365)
+// MITRE:       T1528, T1566.002
+// Platform:    Sentinel
+// Tables:      SigninLogs
+// Description: Interactive sign-ins completed through the OAuth device code flow. Device
+//              code phishing tricks users into authorizing an attacker session; legitimate
+//              use is mostly limited to CLIs and shared devices.
+// Tuning:      Consider blocking device code flow with Conditional Access. Also check
+//              AADNonInteractiveUserSignInLogs for token refreshes after a hit.
+// Reference:   https://attack.mitre.org/techniques/T1528/
+// Reference:   https://attack.mitre.org/techniques/T1566/002/
+// ========================================================================================
+
+let lookback = 30d;
+SigninLogs
+| where TimeGenerated > ago(lookback)
+| where AuthenticationProtocol =~ "deviceCode"
+| extend Country = tostring(LocationDetails.countryOrRegion), DeviceOS = tostring(DeviceDetail.operatingSystem), Compliant = tostring(DeviceDetail.isCompliant)
+| project TimeGenerated, UserPrincipalName, ResultType, AppDisplayName, ResourceDisplayName, IPAddress, Country, UserAgent, DeviceOS, Compliant, RiskLevelDuringSignIn
+| order by TimeGenerated desc

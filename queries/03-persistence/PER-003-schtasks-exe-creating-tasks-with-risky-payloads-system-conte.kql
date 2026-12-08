@@ -1,0 +1,28 @@
+// ========================================================================================
+// ID:          PER-003
+// Title:       schtasks.exe creating tasks with risky payloads, SYSTEM context or remote
+//              targets
+// Tactic:      Persistence
+// MITRE:       T1053.005, T1021
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: schtasks /create where the /tr payload is suspicious, the task runs as
+//              SYSTEM, or the task is created on a remote host with /s.
+// Tuning:      Deployment tooling creates SYSTEM tasks; exclude known parents such as
+//              ccmexec or your RMM agent.
+// Reference:   https://attack.mitre.org/techniques/T1053/005/
+// Reference:   https://attack.mitre.org/techniques/T1021/
+// ========================================================================================
+
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where FileName =~ "schtasks.exe" or ProcessVersionInfoOriginalFileName =~ "schtasks.exe"
+| where ProcessCommandLine matches regex @"(?i)/create"
+| extend RunsAsSystem = ProcessCommandLine matches regex @"(?i)/ru\s+\W?(system|nt authority)",
+         RemoteHost = extract(@"(?i)\s/s\s+(\S+)", 1, ProcessCommandLine),
+         Payload = extract(@"(?i)/tr\s+(.+?)(\s+/\w+|$)", 1, ProcessCommandLine)
+| extend SuspiciousPayload = Payload matches regex @"(?i)\\(AppData|Temp|Users\\Public|ProgramData)\\|powershell|mshta|wscript|cscript|rundll32|regsvr32|https?://|cmd(\.exe)?\W*\s*/c"
+| where SuspiciousPayload or RunsAsSystem or isnotempty(RemoteHost)
+| project Timestamp, DeviceName, AccountName, RemoteHost, RunsAsSystem, SuspiciousPayload, Payload, ProcessCommandLine, InitiatingProcessFileName
+| order by SuspiciousPayload desc, Timestamp desc

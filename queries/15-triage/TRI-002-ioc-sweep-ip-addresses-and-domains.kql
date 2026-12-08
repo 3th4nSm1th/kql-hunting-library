@@ -1,0 +1,28 @@
+// ========================================================================================
+// ID:          TRI-002
+// Title:       IOC sweep - IP addresses and domains
+// Tactic:      Triage and IR Utilities
+// MITRE:       N/A
+// Platform:    Defender XDR
+// Tables:      DeviceNetworkEvents, DeviceEvents, DeviceLogonEvents, IdentityLogonEvents,
+//              CloudAppEvents, EmailUrlInfo, UrlClickEvents
+// Description: Paste IPs and domains into the lists to search endpoint network connections,
+//              DNS lookups, device and identity logons, cloud app activity, email URLs and
+//              Safe Links clicks in one pass.
+// Tuning:      has_any matches whole domain terms, so example.com also matches
+//              sub.example.com.
+// ========================================================================================
+
+let lookback = 30d;
+let iocIPs = dynamic(["203.0.113.10"]);
+let iocDomains = dynamic(["example-bad.com"]);
+union
+(DeviceNetworkEvents | where Timestamp > ago(lookback) | where RemoteIP in (iocIPs) or RemoteUrl has_any (iocDomains) | extend Table = "DeviceNetworkEvents", Indicator = coalesce(RemoteUrl, RemoteIP), Where = DeviceName, Who = InitiatingProcessAccountName, Process = InitiatingProcessFileName),
+(DeviceEvents | where Timestamp > ago(lookback) | where ActionType == "DnsQueryResponse" | extend Q = tostring(parse_json(AdditionalFields).DnsQueryString) | where Q has_any (iocDomains) | extend Table = "DnsQuery", Indicator = Q, Where = DeviceName, Who = InitiatingProcessAccountName, Process = InitiatingProcessFileName),
+(DeviceLogonEvents | where Timestamp > ago(lookback) | where RemoteIP in (iocIPs) | extend Table = "DeviceLogonEvents", Indicator = RemoteIP, Where = DeviceName, Who = AccountName, Process = InitiatingProcessFileName),
+(IdentityLogonEvents | where Timestamp > ago(lookback) | where IPAddress in (iocIPs) | extend Table = "IdentityLogonEvents", Indicator = IPAddress, Where = coalesce(DestinationDeviceName, Application), Who = AccountUpn, Process = Protocol),
+(CloudAppEvents | where Timestamp > ago(lookback) | where IPAddress in (iocIPs) | extend Table = "CloudAppEvents", Indicator = IPAddress, Where = Application, Who = AccountDisplayName, Process = ActionType),
+(EmailUrlInfo | where Timestamp > ago(lookback) | where UrlDomain has_any (iocDomains) | extend Table = "EmailUrlInfo", Indicator = Url, Where = NetworkMessageId, Who = "", Process = ""),
+(UrlClickEvents | where Timestamp > ago(lookback) | where Url has_any (iocDomains) | extend Table = "UrlClickEvents", Indicator = Url, Where = Workload, Who = AccountUpn, Process = ActionType)
+| project Timestamp, Table, Indicator, Where, Who, Process, ActionType
+| order by Timestamp desc

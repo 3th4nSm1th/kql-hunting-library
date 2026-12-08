@@ -1,0 +1,33 @@
+// ========================================================================================
+// ID:          IA-005
+// Title:       Execution from mounted ISO, IMG or VHD containers
+// Tactic:      Initial Access
+// MITRE:       T1553.005, T1204.002
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents, DeviceFileEvents
+// Description: Processes launched from a non-system drive letter by Explorer or a script
+//              host, a common pattern when users double-click payloads inside mounted disk
+//              images that bypass Mark-of-the-Web. Rows with ContainerFiles populated are
+//              the strongest leads.
+// Tuning:      Exclude mapped network drives and approved installer media. Removable USB
+//              execution will also appear here.
+// Reference:   https://attack.mitre.org/techniques/T1553/005/
+// Reference:   https://attack.mitre.org/techniques/T1204/002/
+// ========================================================================================
+
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where FolderPath matches regex @"^[D-Zd-z]:\\"
+| where InitiatingProcessFileName in~ ("explorer.exe","cmd.exe","wscript.exe","cscript.exe","rundll32.exe")
+| where FileName matches regex @"(?i)\.(exe|scr|com|pif|bat|cmd)$"
+     or ProcessCommandLine matches regex @"(?i)[D-Z]:\\\S+\.(lnk|js|vbs|hta|dll)"
+| join kind=leftouter (
+    DeviceFileEvents
+    | where Timestamp > ago(lookback)
+    | where FileName matches regex @"(?i)\.(iso|img|vhd|vhdx)$"
+    | summarize ContainerFiles = make_set(FileName, 10) by DeviceId
+    ) on DeviceId
+| extend HasContainer = array_length(ContainerFiles) > 0
+| project Timestamp, DeviceName, AccountName, FolderPath, ProcessCommandLine, InitiatingProcessFileName, HasContainer, ContainerFiles
+| order by HasContainer desc, Timestamp desc

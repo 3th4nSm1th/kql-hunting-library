@@ -1,0 +1,27 @@
+// ========================================================================================
+// ID:          IA-002
+// Title:       Users clicking through Safe Links warnings
+// Tactic:      Initial Access
+// MITRE:       T1566.002, T1204.001
+// Platform:    Defender XDR
+// Tables:      UrlClickEvents, EmailEvents
+// Description: Clicks where the user was shown a Safe Links warning page and chose to
+//              continue anyway, enriched with the originating email sender and subject.
+// Tuning:      Repeat offenders are good candidates for targeted awareness training.
+//              Workload values include Email, Teams and Office apps.
+// Reference:   https://attack.mitre.org/techniques/T1566/002/
+// Reference:   https://attack.mitre.org/techniques/T1204/001/
+// ========================================================================================
+
+let lookback = 7d;
+UrlClickEvents
+| where Timestamp > ago(lookback)
+| where IsClickedThrough == true
+| project Timestamp, AccountUpn, Url, ActionType, Workload, IPAddress, NetworkMessageId
+| join kind=leftouter (
+    EmailEvents
+    | where Timestamp > ago(lookback)
+    | summarize take_any(SenderFromAddress, Subject, ThreatTypes) by NetworkMessageId
+    ) on NetworkMessageId
+| project Timestamp, AccountUpn, Url, ActionType, Workload, IPAddress, SenderFromAddress, Subject, ThreatTypes
+| order by Timestamp desc

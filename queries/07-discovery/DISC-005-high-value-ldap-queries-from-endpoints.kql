@@ -1,0 +1,28 @@
+// ========================================================================================
+// ID:          DISC-005
+// Title:       High-value LDAP queries from endpoints
+// Tactic:      Discovery
+// MITRE:       T1087.002, T1558.003, T1558.004
+// Platform:    Defender XDR
+// Tables:      DeviceEvents
+// Description: LdapSearch telemetry with filters for SPNs (kerberoast targeting),
+//              adminCount=1, pre-auth disabled, unconstrained or constrained delegation,
+//              RBCD attributes, LAPS passwords, GPO containers, trusts and domain
+//              controllers.
+// Tuning:      Management tools and Exchange query some of these; rare initiating processes
+//              on user workstations are the strongest leads.
+// Reference:   https://attack.mitre.org/techniques/T1087/002/
+// Reference:   https://attack.mitre.org/techniques/T1558/003/
+// Reference:   https://attack.mitre.org/techniques/T1558/004/
+// ========================================================================================
+
+let lookback = 7d;
+DeviceEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "LdapSearch"
+| extend AF = parse_json(AdditionalFields)
+| extend SearchFilter = tostring(AF.SearchFilter), AttributeList = tostring(AF.AttributeList), DistinguishedName = tostring(AF.DistinguishedName)
+| where SearchFilter matches regex @"(?i)serviceprincipalname=\*|admincount=1|userAccountControl:1\.2\.840\.113556\.1\.4\.803:=(4194304|524288|8192|16777216)|msDS-AllowedToDelegateTo|msDS-AllowedToActOnBehalfOfOtherIdentity|ms-Mcs-AdmPwd|msLAPS-Password|objectCategory=(groupPolicyContainer|trustedDomain)|primaryGroupID=516"
+| summarize Queries = count(), Filters = make_set(SearchFilter, 20), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    by DeviceName, InitiatingProcessFileName, InitiatingProcessAccountName
+| order by Queries desc

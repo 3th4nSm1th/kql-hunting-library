@@ -1,0 +1,26 @@
+// ========================================================================================
+// ID:          PER-004
+// Title:       Service ImagePath set to suspicious binaries or commands
+// Tactic:      Persistence
+// MITRE:       T1543.003
+// Platform:    Defender XDR
+// Tables:      DeviceRegistryEvents
+// Description: Service ImagePath registry writes pointing to user-writable folders, shells,
+//              LOLBins, loopback admin shares or encoded commands. Catches services created
+//              by PsExec-style tooling, Impacket and malware.
+// Tuning:      Driver and agent installers write ImagePath frequently; rare values across
+//              few devices are the priority.
+// Reference:   https://attack.mitre.org/techniques/T1543/003/
+// ========================================================================================
+
+let lookback = 7d;
+DeviceRegistryEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "RegistryValueSet"
+| where RegistryKey matches regex @"(?i)\\System\\(CurrentControlSet|ControlSet\d+)\\Services\\[^\\]+$"
+| where RegistryValueName =~ "ImagePath"
+| extend ServiceName = tostring(split(RegistryKey, @"\")[-1])
+| extend Suspicious = RegistryValueData matches regex @"(?i)\\(AppData|Temp|Users\\Public|ProgramData|Downloads|Windows\\Temp)\\|powershell|pwsh|cmd(\.exe)?\W*\s+/c|mshta|rundll32|regsvr32|\\\\127\.0\.0\.1|%COMSPEC%|-enc"
+| summarize Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 10), FirstSeen = min(Timestamp)
+    by ServiceName, RegistryValueData, InitiatingProcessFileName, Suspicious
+| order by Suspicious desc, Devices asc

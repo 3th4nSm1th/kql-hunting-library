@@ -1,0 +1,23 @@
+// ========================================================================================
+// ID:          CRED-007
+// Title:       AS-REP roasting (pre-auth disabled ticket requests)
+// Tactic:      Credential Access
+// MITRE:       T1558.004
+// Platform:    Sentinel
+// Tables:      SecurityEvent
+// Description: TGT requests (event 4768) with pre-authentication type 0, meaning the
+//              account does not require Kerberos pre-auth and its AS-REP can be cracked
+//              offline. Bursts from one source are attack activity.
+// Tuning:      Also fix the root cause by finding accounts with DONT_REQ_PREAUTH set (see
+//              DISC-005).
+// Reference:   https://attack.mitre.org/techniques/T1558/004/
+// ========================================================================================
+
+let lookback = 7d;
+SecurityEvent
+| where TimeGenerated > ago(lookback)
+| where EventID == 4768
+| where PreAuthType == "0"
+| summarize Requests = count(), AccountCount = dcount(TargetUserName), Accounts = make_set(TargetUserName, 50)
+    by IpAddress, bin(TimeGenerated, 1h)
+| order by AccountCount desc

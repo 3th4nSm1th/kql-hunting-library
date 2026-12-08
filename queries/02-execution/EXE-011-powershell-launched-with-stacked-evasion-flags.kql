@@ -1,0 +1,29 @@
+// ========================================================================================
+// ID:          EXE-011
+// Title:       PowerShell launched with stacked evasion flags
+// Tactic:      Execution
+// MITRE:       T1059.001, T1564.003
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: PowerShell command lines that combine three or more of hidden window,
+//              execution policy bypass, NoProfile and NonInteractive. Each is common alone;
+//              together they are typical of malicious launchers.
+// Tuning:      Scheduled maintenance scripts often use this combination; baseline by parent
+//              and command line.
+// Reference:   https://attack.mitre.org/techniques/T1059/001/
+// Reference:   https://attack.mitre.org/techniques/T1564/003/
+// ========================================================================================
+
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where FileName in~ ("powershell.exe","pwsh.exe")
+| extend Hidden = ProcessCommandLine matches regex @"(?i)\s[-/]w[a-z]*\s+(h[a-z]*|1)\b",
+         Bypass = ProcessCommandLine matches regex @"(?i)\s[-/]e[a-z]*\s+(bypass|unrestricted)\b",
+         NoProfile = ProcessCommandLine matches regex @"(?i)\s[-/]nop[a-z]*\b",
+         NonInteractive = ProcessCommandLine matches regex @"(?i)\s[-/]noni[a-z]*\b"
+| extend Score = iff(Hidden, 1, 0) + iff(Bypass, 1, 0) + iff(NoProfile, 1, 0) + iff(NonInteractive, 1, 0)
+| where Score >= 3
+| summarize Count = count(), Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 10), Sample = take_any(ProcessCommandLine)
+    by InitiatingProcessFileName, Score
+| order by Devices asc

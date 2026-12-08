@@ -1,0 +1,24 @@
+// ========================================================================================
+// ID:          EML-002
+// Title:       Same subject sent from many rotating senders
+// Tactic:      Email Threats
+// MITRE:       T1566
+// Platform:    Defender XDR
+// Tables:      EmailEvents
+// Description: Subjects sent by five or more distinct senders to ten or more recipients in
+//              a day, with at least one delivery. Phishing kits rotate sender addresses to
+//              dodge reputation blocks while reusing the lure.
+// Tuning:      Automated notifications (for example "Your invoice is ready") from SaaS
+//              platforms will cluster; exclude by sender domain.
+// Reference:   https://attack.mitre.org/techniques/T1566/
+// ========================================================================================
+
+let lookback = 1d;
+EmailEvents
+| where Timestamp > ago(lookback)
+| where EmailDirection == "Inbound"
+| summarize Recipients = dcount(RecipientEmailAddress), Senders = dcount(SenderFromAddress), SenderSample = make_set(SenderFromAddress, 10),
+            Delivered = countif(DeliveryAction == "Delivered"), Threats = make_set(ThreatTypes, 5)
+    by Subject
+| where Senders >= 5 and Recipients >= 10 and Delivered > 0
+| order by Senders desc

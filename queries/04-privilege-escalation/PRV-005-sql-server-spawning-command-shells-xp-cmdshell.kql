@@ -1,0 +1,23 @@
+// ========================================================================================
+// ID:          PRV-005
+// Title:       SQL Server spawning command shells (xp_cmdshell)
+// Tactic:      Privilege Escalation
+// MITRE:       T1059.003, T1505.001
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: sqlservr.exe launching cmd, PowerShell, download tools or recon binaries,
+//              the usual outcome of xp_cmdshell abuse after SQL credential compromise or
+//              injection.
+// Tuning:      Some maintenance jobs use xp_cmdshell for backups; exclude those exact
+//              command lines.
+// Reference:   https://attack.mitre.org/techniques/T1059/003/
+// Reference:   https://attack.mitre.org/techniques/T1505/001/
+// ========================================================================================
+
+let lookback = 30d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where InitiatingProcessFileName =~ "sqlservr.exe"
+| where FileName in~ ("cmd.exe","powershell.exe","pwsh.exe","whoami.exe","certutil.exe","bitsadmin.exe","rundll32.exe","net.exe","net1.exe","curl.exe","systeminfo.exe","reg.exe","mshta.exe")
+| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessCommandLine
+| order by Timestamp desc

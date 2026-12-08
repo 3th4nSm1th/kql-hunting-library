@@ -1,0 +1,29 @@
+// ========================================================================================
+// ID:          TRI-006
+// Title:       Binaries never seen before on a device
+// Tactic:      Triage and IR Utilities
+// MITRE:       N/A
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents, FileProfile
+// Description: Executables that ran on the target device in the last day but not in the
+//              prior 30 days, enriched with global prevalence and signer. A fast way to
+//              spot what is new on a suspect host.
+// Tuning:      Patch Tuesday will add many signed Microsoft binaries; sort by
+//              GlobalPrevalence to skip them.
+// ========================================================================================
+
+let targetDevice = "HOSTNAME";
+let lookback = 1d;
+let baseline = 30d;
+let known = DeviceProcessEvents
+    | where Timestamp between (ago(baseline) .. ago(lookback))
+    | where DeviceName startswith targetDevice
+    | distinct SHA1;
+DeviceProcessEvents
+| where Timestamp > ago(lookback) and DeviceName startswith targetDevice
+| join kind=leftanti known on SHA1
+| summarize Executions = count(), FirstSeen = min(Timestamp), Cmd = take_any(ProcessCommandLine), Parents = make_set(InitiatingProcessFileName, 5)
+    by FileName, FolderPath, SHA1
+| invoke FileProfile(SHA1, 1000)
+| project FirstSeen, FileName, FolderPath, SHA1, Executions, GlobalPrevalence, Signer, IsCertificateValid, Parents, Cmd
+| order by GlobalPrevalence asc

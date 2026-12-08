@@ -1,0 +1,31 @@
+// ========================================================================================
+// ID:          DEF-003
+// Title:       Event log clearing and audit policy tampering
+// Tactic:      Defense Evasion
+// MITRE:       T1070.001, T1562.002
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents, DeviceEvents
+// Description: wevtutil cl/sl, Clear-EventLog, Remove-EventLog, auditpol
+//              clear/remove/disable, plus endpoint telemetry for security log clears and
+//              audit policy modifications.
+// Tuning:      In Sentinel, also check SecurityEvent 1102 (security log cleared) and System
+//              104 (log cleared).
+// Reference:   https://attack.mitre.org/techniques/T1070/001/
+// Reference:   https://attack.mitre.org/techniques/T1562/002/
+// ========================================================================================
+
+let lookback = 30d;
+union
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where ProcessCommandLine matches regex @"(?i)wevtutil(\.exe)?\W*\s+(cl|clear-log|sl\s+\S+\s+/e:false)\b|Clear-EventLog|Remove-EventLog|Limit-EventLog|auditpol(\.exe)?\W*\s+/(clear|remove)|auditpol.*(/success|/failure):disable|EventLog.*\.Clear\(\)"
+    | project Timestamp, DeviceName, Signal = "CommandLine", Detail = ProcessCommandLine, Account = AccountName, InitiatingProcessFileName
+),
+(
+    DeviceEvents
+    | where Timestamp > ago(lookback)
+    | where ActionType in ("SecurityLogCleared","AuditPolicyModification")
+    | project Timestamp, DeviceName, Signal = ActionType, Detail = tostring(AdditionalFields), Account = InitiatingProcessAccountName, InitiatingProcessFileName
+)
+| order by Timestamp desc

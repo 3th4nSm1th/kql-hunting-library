@@ -1,0 +1,34 @@
+// ========================================================================================
+// ID:          C2-003
+// Title:       Tunneling and reverse proxy tools
+// Tactic:      Command and Control
+// MITRE:       T1572, T1090
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents, DeviceNetworkEvents
+// Description: ngrok, cloudflared, chisel, plink, frp, ligolo, socat and similar binaries,
+//              SSH reverse or dynamic port forwards, and connections to tunneling service
+//              domains.
+// Tuning:      Developers use ngrok and dev tunnels; IT may use cloudflared for Zero Trust.
+//              Confirm ownership.
+// Reference:   https://attack.mitre.org/techniques/T1572/
+// Reference:   https://attack.mitre.org/techniques/T1090/
+// ========================================================================================
+
+let lookback = 7d;
+let tunnelProc = @"(?i)^(ngrok|cloudflared|chisel|plink|frpc|frps|ligolo.*|localtonet|bore|pinggy|devtunnel|socat|ncat|netcat|nc|nc64|iox|revsocks|gost|rathole|npc)\.exe$";
+let tunnelDomains = @"(?i)(ngrok\.io|ngrok-free\.app|ngrok\.app|ngrok\.com|trycloudflare\.com|argotunnel\.com|localtonet\.com|loca\.lt|serveo\.net|pinggy\.(io|link)|bore\.pub|devtunnels\.ms|playit\.gg|localhost\.run|portmap\.io|ply\.gg)$";
+union
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where FileName matches regex tunnelProc
+         or ProcessCommandLine matches regex @"(?i)ssh(\.exe)?\W*\s.*\s-[RD]\s+\S*\d+|plink.*\s-R\s|ngrok\s+(http|tcp|tls)|chisel\s+(client|server)|cloudflared.*tunnel|socks5?://"
+    | project Timestamp, DeviceName, Signal = "Process", Detail = ProcessCommandLine, Process = FileName, Account = AccountName
+),
+(
+    DeviceNetworkEvents
+    | where Timestamp > ago(lookback)
+    | where RemoteUrl matches regex tunnelDomains
+    | project Timestamp, DeviceName, Signal = "Network", Detail = RemoteUrl, Process = InitiatingProcessFileName, Account = InitiatingProcessAccountName
+)
+| order by Timestamp desc

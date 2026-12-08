@@ -1,0 +1,25 @@
+// ========================================================================================
+// ID:          ID-016
+// Title:       Cloud recon tooling and scripted clients signing in
+// Tactic:      Identity and Cloud (Entra ID / M365)
+// MITRE:       T1087.004, T1069.003, T1526
+// Platform:    Sentinel
+// Tables:      SigninLogs
+// Description: Sign-ins whose user agent matches AzureHound, ROADtools, AADInternals,
+//              TokenTactics, GraphRunner or generic scripting libraries, or that use Azure
+//              CLI, Azure AD PowerShell or Graph command-line apps.
+// Tuning:      Admins and DevOps use CLI tools daily; focus on non-admin users and
+//              unfamiliar IPs.
+// Reference:   https://attack.mitre.org/techniques/T1087/004/
+// Reference:   https://attack.mitre.org/techniques/T1069/003/
+// Reference:   https://attack.mitre.org/techniques/T1526/
+// ========================================================================================
+
+let lookback = 7d;
+SigninLogs
+| where TimeGenerated > ago(lookback)
+| where UserAgent matches regex @"(?i)azurehound|roadtools|roadrecon|AADInternals|MSAL\.PS|TokenTactics|GraphRunner|python-requests|python/|aiohttp|go-http-client|curl/|axios|okhttp|node-fetch|fasthttp"
+     or AppDisplayName in ("Microsoft Azure CLI","Azure Active Directory PowerShell","Microsoft Azure PowerShell","Microsoft Graph Command Line Tools","Graph Explorer")
+| summarize Attempts = count(), Successes = countif(ResultType == "0"), Apps = make_set(AppDisplayName, 10), UserAgents = make_set(UserAgent, 10), IPs = make_set(IPAddress, 10)
+    by UserPrincipalName
+| order by Successes desc

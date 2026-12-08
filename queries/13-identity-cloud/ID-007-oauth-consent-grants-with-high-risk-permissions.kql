@@ -1,0 +1,30 @@
+// ========================================================================================
+// ID:          ID-007
+// Title:       OAuth consent grants with high-risk permissions
+// Tactic:      Identity and Cloud (Entra ID / M365)
+// MITRE:       T1528, T1098.003
+// Platform:    Sentinel
+// Tables:      AuditLogs
+// Description: User and admin consents, delegated grants and app role assignments, with any
+//              high-risk scopes (mail, files, directory write, app role management,
+//              full_access_as_app) extracted. Illicit consent grants give attackers
+//              persistent API access without a password.
+// Tuning:      Admin consent to well-known Microsoft or vendor apps is normal; unknown
+//              publishers with mail or file scopes are the target.
+// Reference:   https://attack.mitre.org/techniques/T1528/
+// Reference:   https://attack.mitre.org/techniques/T1098/003/
+// ========================================================================================
+
+let lookback = 30d;
+let riskyScopes = dynamic(["Mail.Read","Mail.ReadWrite","Mail.Send","MailboxSettings.ReadWrite","Files.Read.All","Files.ReadWrite.All","Sites.Read.All","Sites.ReadWrite.All","Directory.ReadWrite.All","Directory.Read.All","User.ReadWrite.All","Application.ReadWrite.All","AppRoleAssignment.ReadWrite.All","RoleManagement.ReadWrite.Directory","full_access_as_app","EWS.AccessAsUser.All","Contacts.Read","Notes.Read.All","Chat.Read","offline_access"]);
+AuditLogs
+| where TimeGenerated > ago(lookback)
+| where OperationName in ("Consent to application","Add delegated permission grant","Add app role assignment to service principal")
+| extend Actor = coalesce(tostring(InitiatedBy.user.userPrincipalName), tostring(InitiatedBy.app.displayName)),
+         AppName = tostring(TargetResources[0].displayName), AppId = tostring(TargetResources[0].id),
+         Props = tostring(TargetResources[0].modifiedProperties)
+| extend AdminConsent = extract(@"IsAdminConsent[^}]*?(True|False)", 1, Props)
+| extend MatchedScopes = set_intersect(riskyScopes, extract_all(@"([A-Za-z]+\.[A-Za-z.]+|full_access_as_app|offline_access)", Props))
+| extend ScopeHits = array_length(MatchedScopes)
+| project TimeGenerated, OperationName, Result, Actor, AppName, AppId, AdminConsent, ScopeHits, MatchedScopes, Props
+| order by ScopeHits desc, TimeGenerated desc

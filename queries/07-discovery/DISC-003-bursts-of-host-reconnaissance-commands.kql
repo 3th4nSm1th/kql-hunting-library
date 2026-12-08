@@ -1,0 +1,30 @@
+// ========================================================================================
+// ID:          DISC-003
+// Title:       Bursts of host reconnaissance commands
+// Tactic:      Discovery
+// MITRE:       T1082, T1016, T1033, T1057, T1049
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: Five or more distinct reconnaissance binaries (whoami, ipconfig, systeminfo,
+//              net, nltest, tasklist, quser, arp, netstat and others) launched by the same
+//              parent process within ten minutes. Hands-on-keyboard attackers and beacons
+//              tend to run these in quick succession.
+// Tuning:      Inventory and support tools trip this; exclude by InitiatingProcessFileName
+//              after review.
+// Reference:   https://attack.mitre.org/techniques/T1082/
+// Reference:   https://attack.mitre.org/techniques/T1016/
+// Reference:   https://attack.mitre.org/techniques/T1033/
+// Reference:   https://attack.mitre.org/techniques/T1057/
+// Reference:   https://attack.mitre.org/techniques/T1049/
+// ========================================================================================
+
+let lookback = 1d;
+let reconBins = dynamic(["whoami.exe","ipconfig.exe","systeminfo.exe","net.exe","net1.exe","nltest.exe","tasklist.exe","quser.exe","query.exe","arp.exe","route.exe","netstat.exe","hostname.exe","nslookup.exe","qwinsta.exe","wmic.exe","sc.exe","dsquery.exe","klist.exe","cmdkey.exe","netsh.exe","getmac.exe","fsutil.exe","set.exe","ver.exe"]);
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where FileName in~ (reconBins)
+| summarize DistinctTools = dcount(FileName), Tools = make_set(FileName), CommandLines = make_set(ProcessCommandLine, 30),
+            Start = min(Timestamp), End = max(Timestamp)
+    by DeviceName, AccountName, InitiatingProcessFileName, InitiatingProcessId, bin(Timestamp, 10m)
+| where DistinctTools >= 5
+| order by DistinctTools desc

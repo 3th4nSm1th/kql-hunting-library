@@ -1,0 +1,26 @@
+// ========================================================================================
+// ID:          EXF-003
+// Title:       Large outbound transfers seen by the firewall
+// Tactic:      Exfiltration
+// MITRE:       T1048, T1030
+// Platform:    Sentinel
+// Tables:      CommonSecurityLog
+// Description: Internal hosts sending 500 MB or more to a single external destination in a
+//              day, based on firewall or proxy logs ingested as CEF. Endpoint telemetry
+//              does not record byte counts, so network logs are needed for volume-based
+//              exfil hunting.
+// Tuning:      Backups, video conferencing and cloud sync dominate; exclude known
+//              destinations by DestinationHostName or IP range and adjust thresholdMB.
+// Reference:   https://attack.mitre.org/techniques/T1048/
+// Reference:   https://attack.mitre.org/techniques/T1030/
+// ========================================================================================
+
+let lookback = 1d;
+let thresholdMB = 500;
+CommonSecurityLog
+| where TimeGenerated > ago(lookback)
+| where isnotnull(SentBytes) and ipv4_is_private(SourceIP) and not(ipv4_is_private(DestinationIP))
+| summarize SentMB = round(sum(SentBytes) / 1048576.0, 1), Sessions = count(), Ports = make_set(DestinationPort, 10), Apps = make_set(ApplicationProtocol, 10)
+    by SourceIP, DestinationIP, DestinationHostName, DeviceVendor
+| where SentMB >= thresholdMB
+| order by SentMB desc

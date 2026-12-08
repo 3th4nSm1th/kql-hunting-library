@@ -1,0 +1,25 @@
+// ========================================================================================
+// ID:          PRV-008
+// Title:       Accounts added to privileged Active Directory groups
+// Tactic:      Privilege Escalation
+// MITRE:       T1098, T1078.002
+// Platform:    Defender XDR (Defender for Identity)
+// Tables:      IdentityDirectoryEvents
+// Description: Group membership additions to Domain Admins, Enterprise Admins, Schema
+//              Admins, built-in operator groups, DnsAdmins, Key Admins and Exchange high-
+//              privilege groups.
+// Tuning:      Without Defender for Identity, use Sentinel SecurityEvent IDs 4728, 4732 and
+//              4756 filtered on the same group names.
+// Reference:   https://attack.mitre.org/techniques/T1098/
+// Reference:   https://attack.mitre.org/techniques/T1078/002/
+// ========================================================================================
+
+let lookback = 30d;
+let privGroups = dynamic(["Domain Admins","Enterprise Admins","Schema Admins","Administrators","Account Operators","Backup Operators","Server Operators","Print Operators","DnsAdmins","Group Policy Creator Owners","Key Admins","Enterprise Key Admins","Exchange Windows Permissions","Organization Management","Cert Publishers"]);
+IdentityDirectoryEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "Group Membership changed"
+| extend AddedTo = tostring(AdditionalFields["TO.GROUP"]), RemovedFrom = tostring(AdditionalFields["FROM.GROUP"])
+| where AddedTo in~ (privGroups)
+| project Timestamp, Actor = AccountName, ActorUpn = AccountUpn, TargetAccountUpn, TargetAccountDisplayName, AddedTo, DestinationDeviceName
+| order by Timestamp desc

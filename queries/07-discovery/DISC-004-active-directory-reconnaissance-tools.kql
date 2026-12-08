@@ -1,0 +1,25 @@
+// ========================================================================================
+// ID:          DISC-004
+// Title:       Active Directory reconnaissance tools
+// Tactic:      Discovery
+// MITRE:       T1087.002, T1069.002, T1482
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: AdFind, SharpHound/BloodHound, ADExplorer, ADRecon, PingCastle,
+//              ldapdomaindump and PowerView cmdlets, by file name, original file name or
+//              arguments.
+// Tuning:      Security teams run PingCastle and BloodHound for audits; tag those accounts
+//              or devices.
+// Reference:   https://attack.mitre.org/techniques/T1087/002/
+// Reference:   https://attack.mitre.org/techniques/T1069/002/
+// Reference:   https://attack.mitre.org/techniques/T1482/
+// ========================================================================================
+
+let lookback = 30d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where FileName in~ ("adfind.exe","sharphound.exe","bloodhound.exe","adexplorer.exe","adexplorer64.exe","adrecon.exe","pingcastle.exe","ldapdomaindump.exe","soaphound.exe","azurehound.exe")
+     or ProcessVersionInfoOriginalFileName in~ ("AdFind.exe","ADExplorer.exe","SharpHound.exe")
+     or ProcessCommandLine matches regex @"(?i)Invoke-BloodHound|SharpHound|-CollectionMethod|Get-DomainUser|Get-NetUser|Get-DomainComputer|Get-NetComputer|Find-LocalAdminAccess|Invoke-UserHunter|Get-DomainGPO|adfind.*(-f\s|-sc\s|objectcategory|trustdmp|dcmodes|adinfo)|ADRecon|PowerView"
+| project Timestamp, DeviceName, AccountName, FileName, FolderPath, ProcessCommandLine, InitiatingProcessFileName, SHA256
+| order by Timestamp desc

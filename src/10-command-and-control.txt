@@ -1,0 +1,230 @@
+#### ID: C2-001
+Title: Periodic beaconing to public IPs
+MITRE: T1071.001, T1573
+Platform: Defender XDR
+Tables: DeviceNetworkEvents
+Description: Process-to-destination pairs with 20 or more connections whose inter-connection intervals are highly regular (low standard deviation relative to the mean). Highlights implants that call home on a timer.
+Tuning: Telemetry agents, updaters and sync clients beacon by design. Tune maxJitterRatio (lower is stricter) and grow the exclusion list. Excluding svchost reduces noise but can hide injected beacons.
+----
+let lookback = 1d;
+let minConnections = 20;
+let maxJitterRatio = 0.2;
+DeviceNetworkEvents
+| where Timestamp > ago(lookback)
+| where RemoteIPType == "Public" and ActionType == "ConnectionSuccess"
+| where InitiatingProcessFileName !in~ ("chrome.exe","msedge.exe","firefox.exe","teams.exe","ms-teams.exe","onedrive.exe","outlook.exe","MsSense.exe","SenseCncProxy.exe","MsMpEng.exe","svchost.exe","OfficeClickToRun.exe")
+| project Timestamp, DeviceId, DeviceName, InitiatingProcessFileName, RemoteIP, RemoteUrl, RemotePort
+| sort by DeviceId asc, InitiatingProcessFileName asc, RemoteIP asc, Timestamp asc
+| extend PrevTs = iff(DeviceId == prev(DeviceId) and InitiatingProcessFileName == prev(InitiatingProcessFileName) and RemoteIP == prev(RemoteIP), prev(Timestamp), datetime(null))
+| where isnotnull(PrevTs)
+| extend DeltaSec = datetime_diff("second", Timestamp, PrevTs)
+| summarize Connections = count(), AvgDeltaSec = avg(DeltaSec), StdDeltaSec = stdev(DeltaSec), Urls = make_set(RemoteUrl, 5), Ports = make_set(RemotePort, 5)
+    by DeviceName, InitiatingProcessFileName, RemoteIP
+| where Connections >= minConnections and AvgDeltaSec >= 30
+| extend JitterRatio = round(StdDeltaSec / AvgDeltaSec, 3)
+| where JitterRatio <= maxJitterRatio
+| order by JitterRatio asc, Connections desc
+
+#### ID: C2-002
+Title: Remote monitoring and management (RMM) tools
+MITRE: T1219
+Platform: Defender XDR
+Tables: DeviceProcessEvents, DeviceNetworkEvents
+Description: Execution of, and network connections to, remote access tools frequently abused by ransomware and tech-support scammers (AnyDesk, ScreenConnect, Atera, Splashtop, RustDesk, NetSupport, MeshAgent and many more). Tools on few devices are the likeliest to be unsanctioned.
+Tuning: Exclude the RMM platform your IT team actually uses, ideally by signer and tenant or instance ID rather than by name.
+----
+let lookback = 7d;
+let rmmProc = @"(?i)^(anydesk|teamviewer|teamviewer_service|screenconnect\..+|connectwisecontrol\..+|atera_?agent|srservice|srmanager|strwinclt|rustdesk|client32|meshagent|ammyy_admin|aa_v3|logmein|lmiignition|rutserv|rfusclient|simplehelp.*|action1_agent|tacticalrmm|za_connect|zaservice|dwrcs|ultraviewer.*|supremo.*|radmin.*|pcmonitorsrv|getscreen|agentmon|ninjarmmagent|tvnserver|winvnc|vncserver|bomgar-scc|remotepc.*|fleetdeck.*|parsecd)\.exe$";
+let rmmDomains = @"(?i)(anydesk\.com|teamviewer\.com|screenconnect\.com|connectwise\.com|atera\.com|splashtop\.com|rustdesk\.com|netsupportsoftware\.com|meshcentral\.com|ammyy\.com|logmein\.com|remoteutilities\.com|simple-help\.com|action1\.com|zohoassist\.com|ultraviewer\.net|supremocontrol\.com|getscreen\.me|ninjarmm\.com|beyondtrustcloud\.com|bomgarcloud\.com|remotepc\.com|fleetdeck\.io|parsec\.app)$";
+union
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where FileName matches regex rmmProc
+    | extend Signal = "Process", Tool = tolower(FileName), Path = FolderPath
+),
+(
+    DeviceNetworkEvents
+    | where Timestamp > ago(lookback)
+    | where RemoteUrl matches regex rmmDomains
+    | extend Signal = "Network", Tool = tolower(InitiatingProcessFileName), Path = InitiatingProcessFolderPath
+)
+| summarize Events = count(), Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 20), Paths = make_set(Path, 10), Domains = make_set(RemoteUrl, 10),
+            FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    by Tool, Signal
+| order by Devices asc
+
+#### ID: C2-003
+Title: Tunneling and reverse proxy tools
+MITRE: T1572, T1090
+Platform: Defender XDR
+Tables: DeviceProcessEvents, DeviceNetworkEvents
+Description: ngrok, cloudflared, chisel, plink, frp, ligolo, socat and similar binaries, SSH reverse or dynamic port forwards, and connections to tunneling service domains.
+Tuning: Developers use ngrok and dev tunnels; IT may use cloudflared for Zero Trust. Confirm ownership.
+----
+let lookback = 7d;
+let tunnelProc = @"(?i)^(ngrok|cloudflared|chisel|plink|frpc|frps|ligolo.*|localtonet|bore|pinggy|devtunnel|socat|ncat|netcat|nc|nc64|iox|revsocks|gost|rathole|npc)\.exe$";
+let tunnelDomains = @"(?i)(ngrok\.io|ngrok-free\.app|ngrok\.app|ngrok\.com|trycloudflare\.com|argotunnel\.com|localtonet\.com|loca\.lt|serveo\.net|pinggy\.(io|link)|bore\.pub|devtunnels\.ms|playit\.gg|localhost\.run|portmap\.io|ply\.gg)$";
+union
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where FileName matches regex tunnelProc
+         or ProcessCommandLine matches regex @"(?i)ssh(\.exe)?\W*\s.*\s-[RD]\s+\S*\d+|plink.*\s-R\s|ngrok\s+(http|tcp|tls)|chisel\s+(client|server)|cloudflared.*tunnel|socks5?://"
+    | project Timestamp, DeviceName, Signal = "Process", Detail = ProcessCommandLine, Process = FileName, Account = AccountName
+),
+(
+    DeviceNetworkEvents
+    | where Timestamp > ago(lookback)
+    | where RemoteUrl matches regex tunnelDomains
+    | project Timestamp, DeviceName, Signal = "Network", Detail = RemoteUrl, Process = InitiatingProcessFileName, Account = InitiatingProcessAccountName
+)
+| order by Timestamp desc
+
+#### ID: C2-004
+Title: Tor usage
+MITRE: T1090.003
+Platform: Defender XDR
+Tables: DeviceProcessEvents, DeviceNetworkEvents
+Description: Tor and pluggable-transport binaries, torrc configuration on the command line, connections to default Tor ports, and onion or tor2web domains.
+Tuning: For exit-node coverage, load the Tor bulk exit list with externaldata and match RemoteIP or sign-in IPAddress.
+----
+let lookback = 7d;
+union
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where FileName in~ ("tor.exe","obfs4proxy.exe","snowflake-client.exe","lyrebird.exe") or ProcessCommandLine has_any ("torrc","SocksPort","ControlPort")
+    | project Timestamp, DeviceName, Signal = "Process", Detail = ProcessCommandLine, Process = FileName
+),
+(
+    DeviceNetworkEvents
+    | where Timestamp > ago(lookback)
+    | where (RemotePort in (9001, 9030, 9050, 9051, 9150, 9151) and RemoteIPType in ("Public","Loopback"))
+         or RemoteUrl endswith ".onion" or RemoteUrl matches regex @"(?i)\.onion\.(ly|to|ws|pet|link)$|tor2web"
+    | project Timestamp, DeviceName, Signal = "Network", Detail = strcat(RemoteIP, ":", RemotePort, " ", RemoteUrl), Process = InitiatingProcessFileName
+)
+| order by Timestamp desc
+
+#### ID: C2-005
+Title: Named pipes used by C2 frameworks and remote exec tools
+MITRE: T1071, T1570
+Platform: Defender XDR
+Tables: DeviceEvents
+Description: Pipe names matching Cobalt Strike defaults (msagent_, MSSE-*-server, postex_, status_), known Chromium-impersonating mojo pipes, Covenant, PoshC2 and PsExec/RemCom/PAExec pipes.
+Tuning: Operators often change pipe names; this catches defaults and lazy operators, not everything.
+----
+let lookback = 30d;
+DeviceEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "NamedPipeEvent"
+| extend AF = parse_json(AdditionalFields)
+| extend PipeName = tostring(AF.PipeName), PipeOperation = tostring(AF.FileOperation)
+| where PipeName matches regex @"(?i)\\(msagent_[0-9a-f]{2,}|MSSE-\d+-server|postex_[0-9a-f]{4}|postex_ssh_[0-9a-f]{4}|status_[0-9a-f]{2}$|mojo\.5688\.8052\.(183894939787088877|35780273329370473)|DserNamePipe\d*|isapi_http|isapi_dg2?|gruntsvc|Posh[a-z0-9]{8}|PSEXESVC|RemCom_communicaton|paexec|csexecsvc)"
+| summarize Events = count(), Pipes = make_set(PipeName, 20), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    by DeviceName, InitiatingProcessFileName, InitiatingProcessFolderPath
+| order by FirstSeen desc
+
+#### ID: C2-006
+Title: Rare domains contacted by non-browser processes
+MITRE: T1071.001, T1568
+Platform: Defender XDR
+Tables: DeviceNetworkEvents
+Description: Domains contacted in the last day that were not seen anywhere in the prior two weeks and were reached by non-browser processes on two or fewer devices.
+Tuning: Expect noise from CDNs and software update hosts; feed reviewed domains into an allowlist. Increase baseline if retention allows.
+----
+let lookback = 1d;
+let baseline = 14d;
+let known = DeviceNetworkEvents
+    | where Timestamp between (ago(baseline) .. ago(lookback))
+    | where isnotempty(RemoteUrl)
+    | distinct RemoteUrl;
+DeviceNetworkEvents
+| where Timestamp > ago(lookback)
+| where isnotempty(RemoteUrl) and RemoteIPType == "Public"
+| where InitiatingProcessFileName !in~ ("chrome.exe","msedge.exe","firefox.exe","brave.exe","opera.exe","iexplore.exe","vivaldi.exe")
+| join kind=leftanti known on RemoteUrl
+| summarize Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 5), Connections = count(), Processes = make_set(InitiatingProcessFileName, 10)
+    by RemoteUrl
+| where Devices <= 2
+| order by Connections desc
+
+#### ID: C2-007
+Title: System binaries and script hosts on non-standard ports
+MITRE: T1571
+Platform: Defender XDR
+Tables: DeviceNetworkEvents
+Description: Processes from System32/SysWOW64 or common script/LOLBin hosts making successful outbound connections to public IPs on ports outside a common-service list.
+Tuning: svchost will contribute some legitimate traffic (for example Delivery Optimization on 7680); add verified ports to commonPorts.
+----
+let lookback = 7d;
+let commonPorts = dynamic([20,21,22,25,53,80,110,123,143,389,443,445,465,587,636,853,993,995,1433,3389,5223,5228,7680,8080,8443]);
+DeviceNetworkEvents
+| where Timestamp > ago(lookback)
+| where RemoteIPType == "Public" and ActionType == "ConnectionSuccess"
+| where RemotePort !in (commonPorts)
+| where InitiatingProcessFolderPath matches regex @"(?i)^c:\\windows\\(system32|syswow64)\\"
+     or InitiatingProcessFileName in~ ("powershell.exe","pwsh.exe","rundll32.exe","regsvr32.exe","mshta.exe","wscript.exe","cscript.exe","cmd.exe")
+| summarize Connections = count(), Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 10), Ports = make_set(RemotePort, 20), IPs = make_set(RemoteIP, 20)
+    by InitiatingProcessFileName
+| order by Devices asc
+
+#### ID: C2-008
+Title: DNS tunneling and DGA-like lookups
+MITRE: T1071.004, T1568.002
+Platform: Defender XDR
+Tables: DeviceEvents
+Description: Parent domains receiving 20 or more unique long or high-entropy-looking subdomain queries (very long queries, long first labels, or 32+ character alphanumeric labels), as produced by DNS tunnels and some C2.
+Tuning: AV cloud lookups, CDNs and telemetry services use long hashed subdomains; allowlist them. In Sentinel you can run the same logic on DnsEvents or ASimDnsActivityLogs.
+----
+let lookback = 1d;
+DeviceEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "DnsQueryResponse"
+| extend Query = tolower(tostring(parse_json(AdditionalFields).DnsQueryString))
+| where isnotempty(Query)
+| extend Labels = split(Query, ".")
+| extend FirstLabel = tostring(Labels[0]), QueryLen = strlen(Query),
+         ParentDomain = strcat(tostring(Labels[-2]), ".", tostring(Labels[-1]))
+| where QueryLen >= 60 or strlen(FirstLabel) >= 40 or FirstLabel matches regex @"^[a-z0-9]{32,}$"
+| summarize Queries = count(), UniqueQueries = dcount(Query), Sample = make_set(Query, 10), Devices = dcount(DeviceId)
+    by ParentDomain, InitiatingProcessFileName
+| where UniqueQueries >= 20
+| order by UniqueQueries desc
+
+#### ID: C2-009
+Title: Connections to dynamic DNS, paste, webhook and free-hosting services
+MITRE: T1102, T1568, T1071.001
+Platform: Defender XDR
+Tables: DeviceNetworkEvents
+Description: Non-browser processes contacting dynamic DNS providers, Cloudflare Workers/Pages, paste sites, request catchers, anonymous file hosts, Discord/Telegram APIs and raw GitHub content. These are popular for staging payloads and lightweight C2.
+Tuning: Developer tooling hits raw.githubusercontent.com; remove it from the list if too noisy.
+----
+let lookback = 7d;
+let abused = @"(?i)(duckdns\.org|no-ip\.(com|org|biz|info)|ddns\.net|hopto\.org|zapto\.org|sytes\.net|servebeer\.com|serveftp\.com|myftp\.(biz|org)|dynu\.(com|net)|afraid\.org|trycloudflare\.com|workers\.dev|pages\.dev|glitch\.me|webhook\.site|requestbin\.(net|com)|pipedream\.net|pastebin\.com|paste\.ee|hastebin\.com|rentry\.co|transfer\.sh|temp\.sh|file\.io|0x0\.st|bashupload\.com|gofile\.io|catbox\.moe|discord(app)?\.com|cdn\.discordapp\.com|api\.telegram\.org|raw\.githubusercontent\.com|gist\.githubusercontent\.com|ipfs\.io|dweb\.link|000webhostapp\.com)$";
+DeviceNetworkEvents
+| where Timestamp > ago(lookback)
+| where RemoteUrl matches regex abused
+| where InitiatingProcessFileName !in~ ("chrome.exe","msedge.exe","firefox.exe","brave.exe","opera.exe","vivaldi.exe","discord.exe","telegram.exe")
+| summarize Connections = count(), Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 10), SampleCmd = take_any(InitiatingProcessCommandLine)
+    by RemoteUrl, InitiatingProcessFileName
+| order by Devices asc
+
+#### ID: C2-010
+Title: Direct-to-IP web traffic from suspicious processes
+MITRE: T1071.001
+Platform: Defender XDR
+Tables: DeviceNetworkEvents
+Description: Successful HTTP/HTTPS-port connections to public IPs with no hostname, made by script hosts, LOLBins, common Cobalt Strike spawn-to processes (dllhost, werfault, gpupdate, searchprotocolhost) or binaries in user-writable paths.
+Tuning: Some processes resolve names outside MDE visibility; treat this as a lead list and enrich IPs with threat intel.
+----
+let lookback = 7d;
+DeviceNetworkEvents
+| where Timestamp > ago(lookback)
+| where RemoteIPType == "Public" and ActionType == "ConnectionSuccess"
+| where RemotePort in (80, 443, 8080, 8443) and isempty(RemoteUrl)
+| where InitiatingProcessFileName in~ ("powershell.exe","pwsh.exe","rundll32.exe","regsvr32.exe","mshta.exe","wscript.exe","cscript.exe","cmd.exe","msbuild.exe","installutil.exe","certutil.exe","bitsadmin.exe","curl.exe","wmic.exe","dllhost.exe","werfault.exe","notepad.exe","searchprotocolhost.exe","gpupdate.exe","spoolsv.exe","lsass.exe")
+     or InitiatingProcessFolderPath matches regex @"(?i)\\(AppData|Temp|Users\\Public|ProgramData|Downloads)\\"
+| summarize Connections = count(), Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 10), IPs = make_set(RemoteIP, 25), FirstSeen = min(Timestamp)
+    by InitiatingProcessFileName, InitiatingProcessFolderPath
+| order by Devices asc

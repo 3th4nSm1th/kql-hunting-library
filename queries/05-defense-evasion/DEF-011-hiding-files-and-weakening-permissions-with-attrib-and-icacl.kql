@@ -1,0 +1,22 @@
+// ========================================================================================
+// ID:          DEF-011
+// Title:       Hiding files and weakening permissions with attrib and icacls
+// Tactic:      Defense Evasion
+// MITRE:       T1564.001, T1222.001
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: attrib setting hidden plus system attributes or hiding executables and
+//              scripts, and icacls deny rules or Everyone full-control grants (frequent
+//              before ransomware encryption).
+// Tuning:      Some installers hide their own folders; review the target path.
+// Reference:   https://attack.mitre.org/techniques/T1564/001/
+// Reference:   https://attack.mitre.org/techniques/T1222/001/
+// ========================================================================================
+
+let lookback = 30d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where (FileName =~ "attrib.exe" and ProcessCommandLine matches regex @"(?i)\+h" and ProcessCommandLine matches regex @"(?i)\+s|\.(exe|dll|ps1|vbs|js|bat|lnk)\b")
+     or (FileName =~ "icacls.exe" and ProcessCommandLine matches regex @"(?i)/deny\s+\S+|/grant\s+(Everyone|\*S-1-1-0):\(?F")
+| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+| order by Timestamp desc

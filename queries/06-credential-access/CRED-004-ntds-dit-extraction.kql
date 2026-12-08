@@ -1,0 +1,30 @@
+// ========================================================================================
+// ID:          CRED-004
+// Title:       NTDS.dit extraction
+// Tactic:      Credential Access
+// MITRE:       T1003.003
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents, DeviceFileEvents
+// Description: ntdsutil IFM, shadow copy creation through vssadmin, diskshadow or WMI, and
+//              command lines or file writes involving ntds.dit outside its normal location.
+//              Hits on domain controllers are critical.
+// Tuning:      Scheduled IFM media creation for DC builds should be rare and documented.
+// Reference:   https://attack.mitre.org/techniques/T1003/003/
+// ========================================================================================
+
+let lookback = 30d;
+union
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where ProcessCommandLine matches regex @"(?i)ntdsutil(\.exe)?.*(ifm|ac\s+i\s+ntds|activate\s+instance\s+ntds)|vssadmin(\.exe)?\W*\s+create\s+shadow|ntds\.dit|diskshadow(\.exe)?\W*\s+/s|Win32_ShadowCopy.*Create"
+    | project Timestamp, DeviceName, Signal = "CommandLine", Detail = ProcessCommandLine, Account = AccountName, InitiatingProcessFileName
+),
+(
+    DeviceFileEvents
+    | where Timestamp > ago(lookback)
+    | where FileName =~ "ntds.dit" and ActionType in ("FileCreated","FileRenamed")
+    | where not(FolderPath matches regex @"(?i)^c:\\windows\\ntds\\")
+    | project Timestamp, DeviceName, Signal = "NtdsCopied", Detail = FolderPath, Account = InitiatingProcessAccountName, InitiatingProcessFileName
+)
+| order by Timestamp desc

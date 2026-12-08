@@ -1,0 +1,22 @@
+// ========================================================================================
+// ID:          PER-007
+// Title:       Files dropped into Startup folders
+// Tactic:      Persistence
+// MITRE:       T1547.001
+// Platform:    Defender XDR
+// Tables:      DeviceFileEvents
+// Description: Files created, renamed into or modified in per-user or all-users Startup
+//              folders, which execute at logon.
+// Tuning:      Some legitimate apps drop shortcuts here at install time; review the
+//              initiating process.
+// Reference:   https://attack.mitre.org/techniques/T1547/001/
+// ========================================================================================
+
+let lookback = 7d;
+DeviceFileEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("FileCreated","FileRenamed","FileModified")
+| where FolderPath matches regex @"(?i)\\Start Menu\\Programs\\Startup\\"
+| where FileName !~ "desktop.ini"
+| project Timestamp, DeviceName, ActionType, FileName, FolderPath, SHA256, InitiatingProcessAccountName, InitiatingProcessFileName, InitiatingProcessCommandLine
+| order by Timestamp desc

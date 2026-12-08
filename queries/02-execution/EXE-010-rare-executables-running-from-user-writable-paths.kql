@@ -1,0 +1,28 @@
+// ========================================================================================
+// ID:          EXE-010
+// Title:       Rare executables running from user-writable paths
+// Tactic:      Execution
+// MITRE:       T1204.002, T1036
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents, FileProfile
+// Description: Binaries executed from Public, ProgramData, Temp, AppData, Downloads or
+//              PerfLogs that ran on three or fewer devices and have low global prevalence
+//              according to Microsoft file intelligence.
+// Tuning:      Per-user installers (Teams, Zoom, Chrome) live in AppData but have high
+//              global prevalence and are filtered out by the prevalence threshold.
+// Reference:   https://attack.mitre.org/techniques/T1204/002/
+// Reference:   https://attack.mitre.org/techniques/T1036/
+// ========================================================================================
+
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where FolderPath matches regex @"(?i)^c:\\(users\\public|programdata|windows\\temp|perflogs|users\\[^\\]+\\(appdata\\(local\\temp|roaming)|downloads|music|pictures|videos))\\"
+| summarize Executions = count(), Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 5),
+            CmdSample = take_any(ProcessCommandLine), FirstSeen = min(Timestamp)
+    by SHA1, FileName
+| where Devices <= 3
+| invoke FileProfile(SHA1, 1000)
+| where isnull(GlobalPrevalence) or GlobalPrevalence < 500
+| project FileName, SHA1, Devices, Executions, GlobalPrevalence, GlobalFirstSeen, Signer, IsCertificateValid, DeviceSample, CmdSample, FirstSeen
+| order by GlobalPrevalence asc

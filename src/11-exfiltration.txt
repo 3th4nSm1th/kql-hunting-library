@@ -1,0 +1,165 @@
+#### ID: EXF-001
+Title: Exfiltration and sync tools (rclone, MEGA, restic and others)
+MITRE: T1567.002, T1048
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: Execution of rclone, MEGAsync/MEGAcmd, restic, WinSCP, FileZilla, PSCP, croc, azcopy, gsutil and similar tools, plus rclone-style flags even when the binary is renamed. rclone is the most common exfiltration tool in ransomware intrusions.
+Tuning: IT may use WinSCP or azcopy legitimately; restrict to unusual hosts and accounts.
+----
+let lookback = 30d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where FileName in~ ("rclone.exe","megasync.exe","megacmd.exe","mega-cmd-server.exe","restic.exe","winscp.exe","filezilla.exe","pscp.exe","psftp.exe","croc.exe","azcopy.exe","gsutil.exe","s3browser.exe","cyberduck.exe","goodsync.exe","freefilesync.exe")
+     or ProcessVersionInfoOriginalFileName =~ "rclone.exe"
+     or ProcessCommandLine matches regex @"(?i)--transfers\s+\d+|--multi-thread-streams|--ignore-existing|--no-check-certificate.*\s(copy|sync)\s|\s(mega|s3|ftp|sftp|webdav):[^\\]|rclone\.conf"
+| summarize Executions = count(), Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 10), Commands = make_set(ProcessCommandLine, 10), FirstSeen = min(Timestamp)
+    by FileName, AccountName
+| order by FirstSeen desc
+
+#### ID: EXF-002
+Title: Non-browser processes contacting file-sharing and cloud storage sites
+MITRE: T1567.002
+Platform: Defender XDR
+Tables: DeviceNetworkEvents
+Description: Connections to MEGA, Dropbox, Google Drive, personal OneDrive, Box, WeTransfer, SendSpace, MediaFire, pCloud, anonymous file hosts and S3-compatible storage providers from anything other than a browser or the official sync client.
+Tuning: Generic cloud endpoints (blob.core.windows.net, amazonaws.com) are left out on purpose because they are too noisy; add tenant-specific bucket names if you want them.
+----
+let lookback = 7d;
+let storage = @"(?i)(mega\.nz|mega\.co\.nz|mega\.io|dropbox(usercontent)?\.com|dropboxapi\.com|drive\.google\.com|docs\.google\.com|onedrive\.live\.com|1drv\.ms|storage\.live\.com|box\.com|boxcloud\.com|wetransfer\.(com|net)|sendspace\.com|mediafire\.com|pcloud\.com|icedrive\.net|filemail\.com|gofile\.io|transfer\.sh|file\.io|catbox\.moe|ufile\.io|tmpfiles\.org|backblazeb2\.com|wasabisys\.com|anonfiles|bayfiles)$";
+DeviceNetworkEvents
+| where Timestamp > ago(lookback)
+| where RemoteUrl matches regex storage
+| where InitiatingProcessFileName !in~ ("chrome.exe","msedge.exe","firefox.exe","brave.exe","opera.exe","vivaldi.exe","onedrive.exe","dropbox.exe","googledrivefs.exe","box.exe","teams.exe","ms-teams.exe","outlook.exe","MsSense.exe","svchost.exe","SearchApp.exe")
+| summarize Connections = count(), Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 10), Urls = make_set(RemoteUrl, 15)
+    by InitiatingProcessFileName, InitiatingProcessFolderPath
+| order by Devices asc
+
+#### ID: EXF-003
+Title: Large outbound transfers seen by the firewall
+MITRE: T1048, T1030
+Platform: Sentinel
+Tables: CommonSecurityLog
+Description: Internal hosts sending 500 MB or more to a single external destination in a day, based on firewall or proxy logs ingested as CEF. Endpoint telemetry does not record byte counts, so network logs are needed for volume-based exfil hunting.
+Tuning: Backups, video conferencing and cloud sync dominate; exclude known destinations by DestinationHostName or IP range and adjust thresholdMB.
+----
+let lookback = 1d;
+let thresholdMB = 500;
+CommonSecurityLog
+| where TimeGenerated > ago(lookback)
+| where isnotnull(SentBytes) and ipv4_is_private(SourceIP) and not(ipv4_is_private(DestinationIP))
+| summarize SentMB = round(sum(SentBytes) / 1048576.0, 1), Sessions = count(), Ports = make_set(DestinationPort, 10), Apps = make_set(ApplicationProtocol, 10)
+    by SourceIP, DestinationIP, DestinationHostName, DeviceVendor
+| where SentMB >= thresholdMB
+| order by SentMB desc
+
+#### ID: EXF-004
+Title: Mail forwarding and redirect rules to external addresses
+MITRE: T1114.003, T1020
+Platform: Defender XDR
+Tables: CloudAppEvents
+Description: Inbox rules, mailbox forwarding settings and transport rules that forward, redirect or BCC mail to addresses outside your domains. A staple of BEC persistence.
+Tuning: Set internalDomains to every accepted domain in your tenant. Outbound spam policy may already block external auto-forwarding; this finds attempts either way.
+----
+let lookback = 30d;
+let internalDomains = dynamic(["contoso.com","contoso.onmicrosoft.com"]);
+CloudAppEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("New-InboxRule","Set-InboxRule","UpdateInboxRules","Set-Mailbox","New-TransportRule","Set-TransportRule")
+| extend Params = tostring(parse_json(RawEventData).Parameters)
+| where Params has_any ("ForwardTo","RedirectTo","ForwardAsAttachmentTo","ForwardingSmtpAddress","ForwardingAddress","BlindCopyTo","RedirectMessageTo")
+| extend Targets = extract_all(@"([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})", Params)
+| mv-expand Target = Targets to typeof(string)
+| extend TargetDomain = tolower(tostring(split(Target, "@")[1]))
+| where TargetDomain !in (internalDomains)
+| summarize ExternalTargets = make_set(Target, 10), Actions = make_set(ActionType), IPs = make_set(IPAddress, 5), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    by AccountDisplayName, AccountObjectId
+| order by FirstSeen desc
+
+#### ID: EXF-005
+Title: Bulk file copies to USB drives
+MITRE: T1052.001
+Platform: Defender XDR
+Tables: DeviceEvents, DeviceFileEvents
+Description: Twenty or more files written to a removable drive after it was mounted, with drive product name and serial number. Useful for insider threat and departing-employee investigations.
+Tuning: Approved encrypted USB devices can be excluded by SerialNumber.
+----
+let lookback = 7d;
+let usb = DeviceEvents
+    | where Timestamp > ago(lookback)
+    | where ActionType == "UsbDriveMounted"
+    | extend AF = parse_json(AdditionalFields)
+    | extend DriveLetter = tostring(AF.DriveLetter), ProductName = tostring(AF.ProductName), SerialNumber = tostring(AF.SerialNumber)
+    | where isnotempty(DriveLetter)
+    | project MountTime = Timestamp, DeviceId, DriveLetter, ProductName, SerialNumber;
+DeviceFileEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("FileCreated","FileModified")
+| extend FileDrive = toupper(substring(FolderPath, 0, 2))
+| join kind=inner usb on DeviceId
+| where FileDrive startswith toupper(DriveLetter) and Timestamp >= MountTime
+| extend Ext = tolower(tostring(split(FileName, ".")[-1]))
+| summarize Files = dcount(FolderPath), Extensions = make_set(Ext, 20), SampleFiles = make_set(FileName, 20), FirstWrite = min(Timestamp), LastWrite = max(Timestamp)
+    by DeviceName, InitiatingProcessAccountName, DriveLetter, ProductName, SerialNumber
+| where Files >= 20
+| order by Files desc
+
+#### ID: EXF-006
+Title: Attachments emailed to personal webmail addresses
+MITRE: T1048.003, T1567
+Platform: Defender XDR
+Tables: EmailEvents, EmailAttachmentInfo
+Description: Outbound messages with attachments sent to consumer email domains, summarized per sender with attachment names. Common in insider data theft.
+Tuning: Some users email themselves documents for convenience; focus on volume and sensitive file names.
+----
+let lookback = 7d;
+let personal = dynamic(["gmail.com","googlemail.com","outlook.com","hotmail.com","live.com","msn.com","yahoo.com","icloud.com","me.com","aol.com","proton.me","protonmail.com","gmx.com","gmx.net","mail.com","yandex.com","zoho.com","tutanota.com"]);
+let attachmentNames = EmailAttachmentInfo
+    | where Timestamp > ago(lookback)
+    | summarize AttachmentNames = make_set(FileName, 20) by NetworkMessageId;
+EmailEvents
+| where Timestamp > ago(lookback)
+| where EmailDirection == "Outbound" and AttachmentCount > 0
+| extend RecipientDomain = tolower(tostring(split(RecipientEmailAddress, "@")[1]))
+| where RecipientDomain in (personal)
+| join kind=leftouter attachmentNames on NetworkMessageId
+| mv-expand AttachmentName = AttachmentNames to typeof(string)
+| summarize Messages = dcount(NetworkMessageId), Recipients = make_set(RecipientEmailAddress, 10), Subjects = make_set(Subject, 10), Attachments = make_set(AttachmentName, 50)
+    by SenderFromAddress
+| order by Messages desc
+
+#### ID: EXF-007
+Title: Anonymous and guest sharing links in SharePoint and OneDrive
+MITRE: T1567, T1537
+Platform: Defender XDR
+Tables: CloudAppEvents
+Description: Creation and use of Anyone (anonymous) links and sharing invitations sent to guests, grouped by user so bulk external sharing stands out.
+Tuning: Marketing and partner-facing teams share externally by design; look for volume spikes and sensitive sites.
+----
+let lookback = 7d;
+CloudAppEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("AnonymousLinkCreated","AnonymousLinkUsed","SharingInvitationCreated")
+| extend Raw = parse_json(RawEventData)
+| where ActionType != "SharingInvitationCreated" or tostring(Raw.TargetUserOrGroupType) =~ "Guest"
+| summarize Events = count(), Files = make_set(ObjectName, 25), Sites = make_set(tostring(Raw.SiteUrl), 10), IPs = make_set(IPAddress, 10)
+    by AccountDisplayName, ActionType
+| order by Events desc
+
+#### ID: EXF-008
+Title: Command-line uploads with curl, PowerShell, certreq and BITS
+MITRE: T1048, T1567
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: curl form posts and file uploads, PowerShell POST/PUT with -InFile or WebClient upload methods, certreq -Post and BITS upload jobs. These are lightweight ways to push files out without extra tooling.
+Tuning: API scripts post JSON with curl -d; the regex requires an @file reference for -d to cut that noise.
+----
+let lookback = 30d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where (FileName =~ "curl.exe" and ProcessCommandLine matches regex @"(?i)\s(-F|--form|-T|--upload-file)\s|\s(-d|--data|--data-binary)\s+\W?@")
+     or (FileName in~ ("powershell.exe","pwsh.exe") and ProcessCommandLine matches regex @"(?i)(Invoke-WebRequest|Invoke-RestMethod|iwr|irm).*-Method\s+(Post|Put).*-InFile|UploadFile|UploadData|UploadString")
+     or (FileName =~ "certreq.exe" and ProcessCommandLine matches regex @"(?i)-Post")
+     or (FileName =~ "bitsadmin.exe" and ProcessCommandLine matches regex @"(?i)/upload")
+| extend Url = extract(@"(?i)(https?://[^\s\x22']+)", 1, ProcessCommandLine)
+| project Timestamp, DeviceName, AccountName, FileName, Url, ProcessCommandLine, InitiatingProcessFileName
+| order by Timestamp desc

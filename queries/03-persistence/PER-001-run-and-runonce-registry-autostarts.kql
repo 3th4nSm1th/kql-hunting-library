@@ -1,0 +1,24 @@
+// ========================================================================================
+// ID:          PER-001
+// Title:       Run and RunOnce registry autostarts
+// Tactic:      Persistence
+// MITRE:       T1547.001
+// Platform:    Defender XDR
+// Tables:      DeviceRegistryEvents
+// Description: Values written to Run, RunOnce, RunOnceEx and policy Run keys, flagged when
+//              the data points to user-writable paths, script hosts, LOLBins, URLs or
+//              encoded commands. Rare values across few devices rise to the top.
+// Tuning:      Updaters for Teams, OneDrive, Zoom and similar write here constantly;
+//              exclude by RegistryValueName after review.
+// Reference:   https://attack.mitre.org/techniques/T1547/001/
+// ========================================================================================
+
+let lookback = 7d;
+DeviceRegistryEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "RegistryValueSet"
+| where RegistryKey matches regex @"(?i)\\Software\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\(Run|RunOnce|RunOnceEx|RunServices|RunServicesOnce|Policies\\Explorer\\Run)(\\|$)"
+| extend Suspicious = RegistryValueData matches regex @"(?i)\\(AppData|Temp|Users\\Public|ProgramData|Downloads)\\|powershell|pwsh|cmd(\.exe)?\W*\s+/c|mshta|wscript|cscript|rundll32|regsvr32|https?://|-enc|frombase64"
+| summarize Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 10), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    by RegistryValueName, RegistryValueData, InitiatingProcessFileName, Suspicious
+| order by Suspicious desc, Devices asc

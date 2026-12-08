@@ -1,0 +1,25 @@
+// ========================================================================================
+// ID:          CRED-001
+// Title:       Unusual processes opening handles to LSASS
+// Tactic:      Credential Access
+// MITRE:       T1003.001
+// Platform:    Defender XDR
+// Tables:      DeviceEvents
+// Description: OpenProcessApiCall events targeting lsass.exe from processes other than core
+//              OS and Defender components, grouped by initiator with requested access
+//              masks. Rare initiators on few devices are the priority.
+// Tuning:      Third-party EDR, backup and password-filter agents open LSASS; add them to
+//              the exclusion list after validating signer and path.
+// Reference:   https://attack.mitre.org/techniques/T1003/001/
+// ========================================================================================
+
+let lookback = 7d;
+DeviceEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "OpenProcessApiCall"
+| where FileName =~ "lsass.exe"
+| where InitiatingProcessFileName !in~ ("MsMpEng.exe","MsSense.exe","SenseCncProxy.exe","SenseIR.exe","SenseNdr.exe","csrss.exe","wininit.exe","svchost.exe","lsm.exe","services.exe","wmiprvse.exe","vmtoolsd.exe","SecurityHealthService.exe","MRT.exe","smss.exe")
+| extend DesiredAccess = tostring(parse_json(AdditionalFields).DesiredAccess)
+| summarize Events = count(), AccessMasks = make_set(DesiredAccess, 10), Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 10), FirstSeen = min(Timestamp)
+    by InitiatingProcessFileName, InitiatingProcessFolderPath, InitiatingProcessSHA1
+| order by Devices asc

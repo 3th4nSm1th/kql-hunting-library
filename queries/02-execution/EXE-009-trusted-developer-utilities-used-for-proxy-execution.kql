@@ -1,0 +1,28 @@
+// ========================================================================================
+// ID:          EXE-009
+// Title:       Trusted developer utilities used for proxy execution
+// Tactic:      Execution
+// MITRE:       T1127.001, T1218.004, T1218.009
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: MSBuild, InstallUtil, RegAsm, RegSvcs, CSC, MSXSL, IEExec and CDB launched
+//              by shells, script hosts, Office or Explorer instead of development tooling,
+//              or operating on files in user-writable paths.
+// Tuning:      csc.exe spawned by PowerShell is normal for Add-Type; review the PowerShell
+//              parent before dismissing. Exclude build servers by DeviceName.
+// Reference:   https://attack.mitre.org/techniques/T1127/001/
+// Reference:   https://attack.mitre.org/techniques/T1218/004/
+// Reference:   https://attack.mitre.org/techniques/T1218/009/
+// ========================================================================================
+
+let lookback = 7d;
+let devTools = dynamic(["msbuild.exe","installutil.exe","regasm.exe","regsvcs.exe","csc.exe","vbc.exe","jsc.exe","ieexec.exe","msxsl.exe","cdb.exe","rcsi.exe"]);
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where FileName in~ (devTools) or ProcessVersionInfoOriginalFileName in~ (devTools)
+| where InitiatingProcessFileName in~ ("cmd.exe","powershell.exe","pwsh.exe","wscript.exe","cscript.exe","mshta.exe","rundll32.exe","explorer.exe","winword.exe","excel.exe","wmiprvse.exe")
+     or ProcessCommandLine matches regex @"(?i)\\(AppData|Temp|Users\\Public|ProgramData|Downloads)\\"
+| summarize Executions = count(), Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 10),
+            SampleCmd = take_any(ProcessCommandLine), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    by FileName, InitiatingProcessFileName, AccountName
+| order by Devices asc

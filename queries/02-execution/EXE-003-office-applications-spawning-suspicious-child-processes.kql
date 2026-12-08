@@ -1,0 +1,28 @@
+// ========================================================================================
+// ID:          EXE-003
+// Title:       Office applications spawning suspicious child processes
+// Tactic:      Execution
+// MITRE:       T1204.002, T1566.001, T1059
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: Word, Excel, PowerPoint, Outlook, OneNote and other Office apps launching
+//              script hosts, shells, LOLBins or binaries from user-writable folders. The
+//              traditional malicious-document execution pattern.
+// Tuning:      Add-ins and macros used by finance or engineering teams can be noisy;
+//              baseline by child command line. ASR rules block much of this; this hunt
+//              finds what slipped through or is in audit mode.
+// Reference:   https://attack.mitre.org/techniques/T1204/002/
+// Reference:   https://attack.mitre.org/techniques/T1566/001/
+// Reference:   https://attack.mitre.org/techniques/T1059/
+// ========================================================================================
+
+let lookback = 7d;
+let officeApps = dynamic(["winword.exe","excel.exe","powerpnt.exe","outlook.exe","msaccess.exe","mspub.exe","onenote.exe","visio.exe"]);
+let suspiciousChildren = dynamic(["cmd.exe","powershell.exe","pwsh.exe","wscript.exe","cscript.exe","mshta.exe","rundll32.exe","regsvr32.exe","certutil.exe","bitsadmin.exe","msbuild.exe","installutil.exe","schtasks.exe","wmic.exe","curl.exe","hh.exe","forfiles.exe","bash.exe","msiexec.exe"]);
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where InitiatingProcessFileName in~ (officeApps)
+| where FileName in~ (suspiciousChildren)
+     or FolderPath matches regex @"(?i)\\(AppData|Temp|Users\\Public|ProgramData|Downloads)\\"
+| project Timestamp, DeviceName, AccountName, InitiatingProcessFileName, InitiatingProcessCommandLine, FileName, FolderPath, ProcessCommandLine, SHA256
+| order by Timestamp desc

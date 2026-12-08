@@ -1,0 +1,23 @@
+// ========================================================================================
+// ID:          COL-003
+// Title:       eDiscovery and compliance search activity
+// Tactic:      Collection
+// MITRE:       T1114.002, T1213
+// Platform:    Defender XDR
+// Tables:      CloudAppEvents
+// Description: Creation, execution and export of compliance (content) searches. A
+//              compromised admin can use eDiscovery to search and export every mailbox in
+//              the tenant.
+// Tuning:      Legal and compliance teams use this; confirm the actor and query match an
+//              approved case.
+// Reference:   https://attack.mitre.org/techniques/T1114/002/
+// Reference:   https://attack.mitre.org/techniques/T1213/
+// ========================================================================================
+
+let lookback = 30d;
+CloudAppEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("New-ComplianceSearch","Start-ComplianceSearch","New-ComplianceSearchAction","SearchCreated","SearchStarted","SearchExported","SearchExportDownloaded","ViewedSearchExported")
+| extend Params = tostring(parse_json(RawEventData).Parameters)
+| project Timestamp, AccountDisplayName, ActionType, ObjectName, IPAddress, CountryCode, Params
+| order by Timestamp desc

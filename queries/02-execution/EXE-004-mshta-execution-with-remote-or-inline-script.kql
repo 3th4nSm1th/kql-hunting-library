@@ -1,0 +1,24 @@
+// ========================================================================================
+// ID:          EXE-004
+// Title:       MSHTA execution with remote or inline script
+// Tactic:      Execution
+// MITRE:       T1218.005
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: All mshta.exe executions with reason flags for remote URLs or UNC paths,
+//              inline javascript/vbscript, and HTA files in user-writable folders. mshta is
+//              rarely needed in modern environments.
+// Tuning:      If mshta is used by a legacy line-of-business app, exclude that exact
+//              command line.
+// Reference:   https://attack.mitre.org/techniques/T1218/005/
+// ========================================================================================
+
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where FileName =~ "mshta.exe" or ProcessVersionInfoOriginalFileName =~ "MSHTA.EXE"
+| extend Remote = ProcessCommandLine matches regex @"(?i)https?://|\\\\[^\\]+\\",
+         InlineScript = ProcessCommandLine matches regex @"(?i)(javascript|vbscript):",
+         UserPath = ProcessCommandLine matches regex @"(?i)\\(AppData|Temp|Downloads|Users\\Public|INetCache)\\"
+| project Timestamp, DeviceName, AccountName, InitiatingProcessFileName, ProcessCommandLine, Remote, InlineScript, UserPath
+| order by Remote desc, InlineScript desc, Timestamp desc

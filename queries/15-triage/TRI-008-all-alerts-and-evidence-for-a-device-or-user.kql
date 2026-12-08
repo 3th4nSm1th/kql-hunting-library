@@ -1,0 +1,29 @@
+// ========================================================================================
+// ID:          TRI-008
+// Title:       All alerts and evidence for a device or user
+// Tactic:      Triage and IR Utilities
+// MITRE:       N/A
+// Platform:    Defender XDR
+// Tables:      AlertInfo, AlertEvidence
+// Description: Every alert in the last 30 days that involved the target device or account,
+//              with MITRE techniques and the full set of related devices, accounts, files,
+//              IPs and URLs from the evidence.
+// Tuning:      Set target to a hostname, sAMAccountName or UPN.
+// ========================================================================================
+
+let lookback = 30d;
+let target = "HOSTNAME-or-user";
+AlertEvidence
+| where Timestamp > ago(lookback)
+| where DeviceName has target or AccountName =~ target or AccountUpn =~ target
+| distinct AlertId
+| join kind=inner (AlertInfo | where Timestamp > ago(lookback)) on AlertId
+| join kind=inner (
+    AlertEvidence
+    | where Timestamp > ago(lookback)
+    | summarize EntityTypes = make_set(EntityType), Devices = make_set(DeviceName, 10), Accounts = make_set(AccountName, 10), Files = make_set(FileName, 10),
+                IPs = make_set(RemoteIP, 10), Urls = make_set(RemoteUrl, 10)
+        by AlertId
+    ) on AlertId
+| project Timestamp, AlertId, Title, Severity, Category, ServiceSource, DetectionSource, AttackTechniques, EntityTypes, Devices, Accounts, Files, IPs, Urls
+| order by Timestamp desc

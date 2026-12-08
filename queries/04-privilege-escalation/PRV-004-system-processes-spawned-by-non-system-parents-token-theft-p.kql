@@ -1,0 +1,27 @@
+// ========================================================================================
+// ID:          PRV-004
+// Title:       SYSTEM processes spawned by non-SYSTEM parents (token theft, potato attacks)
+// Tactic:      Privilege Escalation
+// MITRE:       T1134.002, T1134.001
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: Child processes running as SYSTEM whose parent ran as a normal user or a
+//              service account like IIS APPPOOL or NT SERVICE. Child processes normally
+//              inherit the parent token, so this pattern points to token impersonation or
+//              potato-style escalation.
+// Tuning:      consent.exe and some installers legitimately broker elevation; extend the
+//              parent exclusion list as you validate.
+// Reference:   https://attack.mitre.org/techniques/T1134/002/
+// Reference:   https://attack.mitre.org/techniques/T1134/001/
+// ========================================================================================
+
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where AccountSid == "S-1-5-18"
+| where isnotempty(InitiatingProcessAccountSid) and InitiatingProcessAccountSid !in ("S-1-5-18","S-1-5-19","S-1-5-20")
+| where InitiatingProcessFileName !in~ ("consent.exe","services.exe","svchost.exe","msiexec.exe","wininit.exe","lsass.exe","smss.exe","csrss.exe","winlogon.exe","TrustedInstaller.exe")
+| where FileName in~ ("cmd.exe","powershell.exe","pwsh.exe","rundll32.exe","whoami.exe","net.exe","reg.exe","mshta.exe","conhost.exe")
+     or InitiatingProcessAccountDomain in~ ("IIS APPPOOL","NT SERVICE")
+| project Timestamp, DeviceName, ParentAccount = strcat(InitiatingProcessAccountDomain, "\\", InitiatingProcessAccountName), InitiatingProcessFileName, InitiatingProcessCommandLine, FileName, ProcessCommandLine
+| order by Timestamp desc

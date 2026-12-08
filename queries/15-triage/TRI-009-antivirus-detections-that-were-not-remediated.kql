@@ -1,0 +1,24 @@
+// ========================================================================================
+// ID:          TRI-009
+// Title:       Antivirus detections that were not remediated
+// Tactic:      Triage and IR Utilities
+// MITRE:       N/A
+// Platform:    Defender XDR
+// Tables:      DeviceEvents
+// Description: Defender Antivirus detections where remediation did not succeed or was not
+//              recorded, including whether the threat was running when detected. These are
+//              live infections, not blocked ones.
+// Tuning:      Detections in archives or locked files often fail remediation; still verify
+//              the file is gone.
+// ========================================================================================
+
+let lookback = 30d;
+DeviceEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "AntivirusDetection"
+| extend AF = parse_json(AdditionalFields)
+| extend ThreatName = tostring(AF.ThreatName), WasRemediated = tobool(AF.WasRemediated), WasExecuting = tobool(AF.WasExecutingWhileDetected)
+| where isnull(WasRemediated) or WasRemediated == false
+| summarize Detections = count(), Files = make_set(FolderPath, 10), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    by DeviceName, ThreatName, WasExecuting
+| order by WasExecuting desc, LastSeen desc

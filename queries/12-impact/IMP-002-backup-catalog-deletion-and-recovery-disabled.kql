@@ -1,0 +1,20 @@
+// ========================================================================================
+// ID:          IMP-002
+// Title:       Backup catalog deletion and recovery disabled
+// Tactic:      Impact
+// MITRE:       T1490
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: bcdedit disabling recovery or ignoring boot failures, wbadmin deleting
+//              catalogs or backups, reagentc /disable and Disable-ComputerRestore.
+// Tuning:      Imaging and kiosk builds may disable recovery once; repeated or user-context
+//              executions are suspicious.
+// Reference:   https://attack.mitre.org/techniques/T1490/
+// ========================================================================================
+
+let lookback = 30d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where ProcessCommandLine matches regex @"(?i)bcdedit(\.exe)?\W*.*(recoveryenabled\s+(no|off)|bootstatuspolicy\s+ignoreallfailures|safeboot)|wbadmin(\.exe)?\W*\s+delete\s+(catalog|systemstatebackup|backup)|reagentc(\.exe)?\W*\s+/disable|Disable-ComputerRestore"
+| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+| order by Timestamp desc

@@ -1,0 +1,36 @@
+// ========================================================================================
+// ID:          C2-002
+// Title:       Remote monitoring and management (RMM) tools
+// Tactic:      Command and Control
+// MITRE:       T1219
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents, DeviceNetworkEvents
+// Description: Execution of, and network connections to, remote access tools frequently
+//              abused by ransomware and tech-support scammers (AnyDesk, ScreenConnect,
+//              Atera, Splashtop, RustDesk, NetSupport, MeshAgent and many more). Tools on
+//              few devices are the likeliest to be unsanctioned.
+// Tuning:      Exclude the RMM platform your IT team actually uses, ideally by signer and
+//              tenant or instance ID rather than by name.
+// Reference:   https://attack.mitre.org/techniques/T1219/
+// ========================================================================================
+
+let lookback = 7d;
+let rmmProc = @"(?i)^(anydesk|teamviewer|teamviewer_service|screenconnect\..+|connectwisecontrol\..+|atera_?agent|srservice|srmanager|strwinclt|rustdesk|client32|meshagent|ammyy_admin|aa_v3|logmein|lmiignition|rutserv|rfusclient|simplehelp.*|action1_agent|tacticalrmm|za_connect|zaservice|dwrcs|ultraviewer.*|supremo.*|radmin.*|pcmonitorsrv|getscreen|agentmon|ninjarmmagent|tvnserver|winvnc|vncserver|bomgar-scc|remotepc.*|fleetdeck.*|parsecd)\.exe$";
+let rmmDomains = @"(?i)(anydesk\.com|teamviewer\.com|screenconnect\.com|connectwise\.com|atera\.com|splashtop\.com|rustdesk\.com|netsupportsoftware\.com|meshcentral\.com|ammyy\.com|logmein\.com|remoteutilities\.com|simple-help\.com|action1\.com|zohoassist\.com|ultraviewer\.net|supremocontrol\.com|getscreen\.me|ninjarmm\.com|beyondtrustcloud\.com|bomgarcloud\.com|remotepc\.com|fleetdeck\.io|parsec\.app)$";
+union
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where FileName matches regex rmmProc
+    | extend Signal = "Process", Tool = tolower(FileName), Path = FolderPath
+),
+(
+    DeviceNetworkEvents
+    | where Timestamp > ago(lookback)
+    | where RemoteUrl matches regex rmmDomains
+    | extend Signal = "Network", Tool = tolower(InitiatingProcessFileName), Path = InitiatingProcessFolderPath
+)
+| summarize Events = count(), Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 20), Paths = make_set(Path, 10), Domains = make_set(RemoteUrl, 10),
+            FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    by Tool, Signal
+| order by Devices asc

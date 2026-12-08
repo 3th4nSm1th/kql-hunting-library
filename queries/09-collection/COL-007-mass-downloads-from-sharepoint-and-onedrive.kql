@@ -1,0 +1,24 @@
+// ========================================================================================
+// ID:          COL-007
+// Title:       Mass downloads from SharePoint and OneDrive
+// Tactic:      Collection
+// MITRE:       T1530, T1213.002
+// Platform:    Defender XDR
+// Tables:      CloudAppEvents
+// Description: Accounts downloading or fully syncing 500 or more files in an hour from
+//              SharePoint Online or OneDrive, with distinct site counts and source IPs.
+// Tuning:      First-time OneDrive sync on a new device spikes this; check whether the IP
+//              and device are known.
+// Reference:   https://attack.mitre.org/techniques/T1530/
+// Reference:   https://attack.mitre.org/techniques/T1213/002/
+// ========================================================================================
+
+let lookback = 1d;
+CloudAppEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("FileDownloaded","FileSyncDownloadedFull")
+| extend SiteUrl = tostring(parse_json(RawEventData).SiteUrl)
+| summarize Downloads = count(), Sites = dcount(SiteUrl), SiteSample = make_set(SiteUrl, 10), FileSample = make_set(ObjectName, 20), IPs = make_set(IPAddress, 10)
+    by AccountDisplayName, AccountObjectId, bin(Timestamp, 1h)
+| where Downloads >= 500
+| order by Downloads desc

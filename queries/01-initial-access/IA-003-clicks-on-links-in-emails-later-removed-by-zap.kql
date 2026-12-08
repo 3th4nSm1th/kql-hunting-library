@@ -1,0 +1,27 @@
+// ========================================================================================
+// ID:          IA-003
+// Title:       Clicks on links in emails later removed by ZAP
+// Tactic:      Initial Access
+// MITRE:       T1566.002, T1204.001
+// Platform:    Defender XDR
+// Tables:      UrlClickEvents, EmailPostDeliveryEvents
+// Description: Users who clicked a link in a message before Zero-hour Auto Purge pulled it.
+//              These users interacted with confirmed phish or malware and should be triaged
+//              for credential entry or downloads.
+// Tuning:      Pair with sign-in logs for the same user shortly after the click time to
+//              look for token or password theft.
+// Reference:   https://attack.mitre.org/techniques/T1566/002/
+// Reference:   https://attack.mitre.org/techniques/T1204/001/
+// ========================================================================================
+
+let lookback = 7d;
+let zapped = EmailPostDeliveryEvents
+    | where Timestamp > ago(lookback)
+    | where ActionType has "ZAP"
+    | distinct NetworkMessageId, ZapAction = ActionType, ActionResult;
+UrlClickEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "ClickAllowed" or IsClickedThrough == true
+| join kind=inner zapped on NetworkMessageId
+| project ClickTime = Timestamp, AccountUpn, Url, ClickAction = ActionType, ZapAction, ActionResult, IPAddress, NetworkMessageId
+| order by ClickTime desc

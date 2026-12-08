@@ -1,0 +1,22 @@
+// ========================================================================================
+// ID:          DEF-006
+// Title:       Certutil encode, decode and download abuse
+// Tactic:      Defense Evasion
+// MITRE:       T1140, T1105
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: certutil used to base64/hex decode or encode files, fetch URLs with urlcache
+//              or verifyctl, or split files. Attackers use it to smuggle payloads past
+//              content inspection.
+// Tuning:      PKI administrators use certutil heavily, but rarely with these switches.
+// Reference:   https://attack.mitre.org/techniques/T1140/
+// Reference:   https://attack.mitre.org/techniques/T1105/
+// ========================================================================================
+
+let lookback = 30d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where FileName =~ "certutil.exe" or ProcessVersionInfoOriginalFileName =~ "CertUtil.exe"
+| where ProcessCommandLine matches regex @"(?i)\s[-/](decode|decodehex|encode|encodehex|urlcache|verifyctl|split)\b"
+| project Timestamp, DeviceName, AccountName, ProcessCommandLine, InitiatingProcessFileName, InitiatingProcessCommandLine
+| order by Timestamp desc

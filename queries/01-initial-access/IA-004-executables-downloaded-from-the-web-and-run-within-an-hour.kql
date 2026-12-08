@@ -1,0 +1,31 @@
+// ========================================================================================
+// ID:          IA-004
+// Title:       Executables downloaded from the web and run within an hour
+// Tactic:      Initial Access
+// MITRE:       T1204.002, T1105
+// Platform:    Defender XDR
+// Tables:      DeviceFileEvents, DeviceProcessEvents
+// Description: PE files written with a Mark-of-the-Web origin URL that were then executed
+//              on the same device within one hour. Surfaces drive-by downloads and lure-
+//              driven execution.
+// Tuning:      Exclude software distribution domains you trust (vendor update sites,
+//              internal repos). Scripts executed by script hosts will not match on hash;
+//              see EXE-008 for those.
+// Reference:   https://attack.mitre.org/techniques/T1204/002/
+// Reference:   https://attack.mitre.org/techniques/T1105/
+// ========================================================================================
+
+let lookback = 3d;
+let downloads = DeviceFileEvents
+    | where Timestamp > ago(lookback)
+    | where ActionType == "FileCreated" and isnotempty(FileOriginUrl)
+    | where FileName matches regex @"(?i)\.(exe|scr|com|pif|msi)$"
+    | project DownloadTime = Timestamp, DeviceId, SHA256, DlFileName = FileName, DlFolderPath = FolderPath,
+              FileOriginUrl, FileOriginReferrerUrl, DownloadedBy = InitiatingProcessFileName;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| join kind=inner downloads on DeviceId, SHA256
+| where Timestamp between (DownloadTime .. (DownloadTime + 1h))
+| project DownloadTime, ExecTime = Timestamp, DeviceName, AccountName, FileName, FolderPath, ProcessCommandLine,
+          FileOriginUrl, FileOriginReferrerUrl, DownloadedBy, SHA256
+| order by ExecTime desc

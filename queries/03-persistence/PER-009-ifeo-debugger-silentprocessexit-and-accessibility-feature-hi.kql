@@ -1,0 +1,39 @@
+// ========================================================================================
+// ID:          PER-009
+// Title:       IFEO debugger, SilentProcessExit and accessibility feature hijacks
+// Tactic:      Persistence
+// MITRE:       T1546.012, T1546.008
+// Platform:    Defender XDR
+// Tables:      DeviceRegistryEvents, DeviceFileEvents
+// Description: Image File Execution Options Debugger/GlobalFlag values, SilentProcessExit
+//              monitor processes, and replacement of accessibility binaries (sethc,
+//              utilman, osk and others) that give a SYSTEM shell at the logon screen.
+// Tuning:      Developer debuggers and some EDR tools set IFEO values; verify the Debugger
+//              data path.
+// Reference:   https://attack.mitre.org/techniques/T1546/012/
+// Reference:   https://attack.mitre.org/techniques/T1546/008/
+// ========================================================================================
+
+let lookback = 30d;
+let accessibility = dynamic(["sethc.exe","utilman.exe","osk.exe","narrator.exe","magnify.exe","displayswitch.exe","atbroker.exe"]);
+union
+(
+    DeviceRegistryEvents
+    | where Timestamp > ago(lookback)
+    | where ActionType == "RegistryValueSet"
+    | where (RegistryKey contains @"\Image File Execution Options\" and RegistryValueName in~ ("Debugger","GlobalFlag"))
+         or (RegistryKey contains @"\SilentProcessExit\" and RegistryValueName in~ ("MonitorProcess","ReportingMode"))
+    | extend TargetBinary = tostring(split(RegistryKey, @"\")[-1])
+    | project Timestamp, DeviceName, Signal = "Registry", TargetBinary, Detail = strcat(RegistryValueName, " = ", RegistryValueData),
+              IsAccessibility = TargetBinary in~ (accessibility), InitiatingProcessFileName, InitiatingProcessAccountName
+),
+(
+    DeviceFileEvents
+    | where Timestamp > ago(lookback)
+    | where ActionType in ("FileCreated","FileModified","FileRenamed")
+    | where FileName in~ (accessibility) and FolderPath matches regex @"(?i)^c:\\windows\\(system32|syswow64)\\"
+    | where InitiatingProcessFileName !in~ ("TiWorker.exe","TrustedInstaller.exe","svchost.exe")
+    | project Timestamp, DeviceName, Signal = "BinaryReplaced", TargetBinary = FileName, Detail = FolderPath,
+              IsAccessibility = true, InitiatingProcessFileName, InitiatingProcessAccountName
+)
+| order by IsAccessibility desc, Timestamp desc

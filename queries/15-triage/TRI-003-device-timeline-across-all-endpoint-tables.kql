@@ -1,0 +1,31 @@
+// ========================================================================================
+// ID:          TRI-003
+// Title:       Device timeline across all endpoint tables
+// Tactic:      Triage and IR Utilities
+// MITRE:       N/A
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents, DeviceNetworkEvents, DeviceFileEvents,
+//              DeviceRegistryEvents, DeviceLogonEvents, DeviceImageLoadEvents, DeviceEvents
+// Description: A single chronological timeline for one device and time window, with a
+//              normalized Object and Detail column per event. Set targetDevice, startTime
+//              and endTime.
+// Tuning:      Keep the window tight (a few hours); Advanced Hunting returns at most
+//              100,000 rows. Drop DeviceImageLoadEvents if it floods the results.
+// ========================================================================================
+
+let targetDevice = "HOSTNAME";
+let startTime = datetime(2026-01-01T00:00:00Z);
+let endTime = datetime(2026-01-01T06:00:00Z);
+union
+(DeviceProcessEvents | extend Table = "Process", Object = FileName, Detail = ProcessCommandLine),
+(DeviceNetworkEvents | extend Table = "Network", Object = InitiatingProcessFileName, Detail = strcat(RemoteIP, ":", RemotePort, " ", RemoteUrl)),
+(DeviceFileEvents | extend Table = "File", Object = FileName, Detail = FolderPath),
+(DeviceRegistryEvents | extend Table = "Registry", Object = RegistryValueName, Detail = strcat(RegistryKey, " = ", RegistryValueData)),
+(DeviceLogonEvents | extend Table = "Logon", Object = AccountName, Detail = strcat(LogonType, " from ", RemoteIP)),
+(DeviceImageLoadEvents | extend Table = "ImageLoad", Object = FileName, Detail = FolderPath),
+(DeviceEvents | extend Table = "Event", Object = FileName, Detail = tostring(AdditionalFields))
+| where Timestamp between (startTime .. endTime)
+| where DeviceName startswith targetDevice
+| extend Account = coalesce(AccountName, InitiatingProcessAccountName)
+| project Timestamp, Table, ActionType, Account, Object, Detail, InitiatingProcessFileName, InitiatingProcessCommandLine
+| order by Timestamp asc

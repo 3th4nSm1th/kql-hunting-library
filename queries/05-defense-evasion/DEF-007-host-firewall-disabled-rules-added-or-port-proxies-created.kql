@@ -1,0 +1,32 @@
+// ========================================================================================
+// ID:          DEF-007
+// Title:       Host firewall disabled, rules added or port proxies created
+// Tactic:      Defense Evasion
+// MITRE:       T1562.004, T1090.001
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents, DeviceRegistryEvents
+// Description: netsh and PowerShell commands that turn off firewall profiles, add allow
+//              rules or create portproxy tunnels, and registry writes setting
+//              EnableFirewall to 0.
+// Tuning:      Application installers add firewall rules; focus on profile disables,
+//              portproxy and rules created by script hosts or shells.
+// Reference:   https://attack.mitre.org/techniques/T1562/004/
+// Reference:   https://attack.mitre.org/techniques/T1090/001/
+// ========================================================================================
+
+let lookback = 30d;
+union
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where ProcessCommandLine matches regex @"(?i)netsh(\.exe)?\W*\s+(advfirewall\s+set\s+\S+\s+state\s+off|firewall\s+set\s+opmode\s+(mode=)?disable|advfirewall\s+firewall\s+add\s+rule|interface\s+portproxy\s+add)"
+         or ProcessCommandLine matches regex @"(?i)Set-NetFirewallProfile.*-Enabled\s+(\$false|False|0)|New-NetFirewallRule|Disable-NetFirewallRule"
+    | project Timestamp, DeviceName, Signal = "CommandLine", Detail = ProcessCommandLine, Account = AccountName, InitiatingProcessFileName
+),
+(
+    DeviceRegistryEvents
+    | where Timestamp > ago(lookback)
+    | where RegistryKey matches regex @"(?i)\\FirewallPolicy\\(StandardProfile|DomainProfile|PublicProfile)$" and RegistryValueName =~ "EnableFirewall" and RegistryValueData == "0"
+    | project Timestamp, DeviceName, Signal = "Registry", Detail = RegistryKey, Account = InitiatingProcessAccountName, InitiatingProcessFileName
+)
+| order by Timestamp desc

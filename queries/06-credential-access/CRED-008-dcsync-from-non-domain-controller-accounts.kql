@@ -1,0 +1,25 @@
+// ========================================================================================
+// ID:          CRED-008
+// Title:       DCSync from non-domain-controller accounts
+// Tactic:      Credential Access
+// MITRE:       T1003.006
+// Platform:    Sentinel
+// Tables:      SecurityEvent
+// Description: Directory replication operations (event 4662 with the DS-Replication-Get-
+//              Changes GUIDs) performed by user accounts instead of DC machine accounts.
+// Tuning:      Azure AD Connect and some identity tools legitimately replicate; exclude
+//              their service accounts explicitly. Requires Directory Service Access
+//              auditing on DCs.
+// Reference:   https://attack.mitre.org/techniques/T1003/006/
+// ========================================================================================
+
+let lookback = 7d;
+let replicationGuids = dynamic(["1131f6aa-9c07-11d1-f79f-00c04fc2dcd2","1131f6ad-9c07-11d1-f79f-00c04fc2dcd2","89e95b76-444d-4c62-991a-0facbeda640c"]);
+SecurityEvent
+| where TimeGenerated > ago(lookback)
+| where EventID == 4662
+| where Properties has_any (replicationGuids)
+| where SubjectUserName !endswith "$"
+| summarize Events = count(), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated)
+    by SubjectUserName, SubjectDomainName, Computer
+| order by Events desc

@@ -1,0 +1,25 @@
+// ========================================================================================
+// ID:          EML-005
+// Title:       Executive display-name impersonation
+// Tactic:      Email Threats
+// MITRE:       T1656, T1566
+// Platform:    Defender XDR
+// Tables:      EmailEvents
+// Description: Inbound messages whose display name matches a VIP but whose sender domain is
+//              not one of your domains. The core pattern of CEO-fraud BEC.
+// Tuning:      Populate vips with executive and finance approver names, and orgDomains with
+//              all accepted domains.
+// Reference:   https://attack.mitre.org/techniques/T1656/
+// Reference:   https://attack.mitre.org/techniques/T1566/
+// ========================================================================================
+
+let lookback = 30d;
+let vips = dynamic(["Jane Doe","John Smith"]);
+let orgDomains = dynamic(["contoso.com"]);
+EmailEvents
+| where Timestamp > ago(lookback)
+| where EmailDirection == "Inbound"
+| where SenderDisplayName has_any (vips)
+| where SenderFromDomain !in~ (orgDomains)
+| project Timestamp, SenderDisplayName, SenderFromAddress, SenderMailFromAddress, RecipientEmailAddress, Subject, DeliveryAction, DeliveryLocation, ThreatTypes
+| order by Timestamp desc

@@ -1,0 +1,36 @@
+// ========================================================================================
+// ID:          PER-008
+// Title:       Local accounts created or added to privileged local groups
+// Tactic:      Persistence
+// MITRE:       T1136.001, T1098
+// Platform:    Defender XDR
+// Tables:      DeviceEvents, DeviceProcessEvents
+// Description: Local user creation and additions to Administrators, Remote Desktop Users,
+//              Backup Operators or Remote Management Users, from both endpoint telemetry
+//              and net/PowerShell command lines.
+// Tuning:      LAPS and imaging processes create or modify local accounts; exclude their
+//              service accounts.
+// Reference:   https://attack.mitre.org/techniques/T1136/001/
+// Reference:   https://attack.mitre.org/techniques/T1098/
+// ========================================================================================
+
+let lookback = 7d;
+union
+(
+    DeviceEvents
+    | where Timestamp > ago(lookback)
+    | where ActionType in ("UserAccountCreated","UserAccountAddedToLocalGroup")
+    | extend GroupName = tostring(parse_json(AdditionalFields).GroupName)
+    | where ActionType == "UserAccountCreated" or GroupName in~ ("Administrators","Remote Desktop Users","Backup Operators","Remote Management Users")
+    | project Timestamp, DeviceName, Signal = ActionType, TargetAccount = AccountName, TargetSid = AccountSid, GroupName,
+              Actor = InitiatingProcessAccountName, Process = InitiatingProcessFileName, CommandLine = InitiatingProcessCommandLine
+),
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where FileName in~ ("net.exe","net1.exe","powershell.exe","pwsh.exe")
+    | where ProcessCommandLine matches regex @"(?i)\suser\s+\S+\s+\S+.*\s/add|localgroup\s+\W?(administrators|remote desktop users|backup operators)\W?\s+\S+.*\s/add|New-LocalUser|Add-LocalGroupMember"
+    | project Timestamp, DeviceName, Signal = "CommandLine", TargetAccount = "", TargetSid = "", GroupName = "",
+              Actor = AccountName, Process = FileName, CommandLine = ProcessCommandLine
+)
+| order by Timestamp desc

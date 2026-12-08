@@ -1,0 +1,33 @@
+// ========================================================================================
+// ID:          EXF-005
+// Title:       Bulk file copies to USB drives
+// Tactic:      Exfiltration
+// MITRE:       T1052.001
+// Platform:    Defender XDR
+// Tables:      DeviceEvents, DeviceFileEvents
+// Description: Twenty or more files written to a removable drive after it was mounted, with
+//              drive product name and serial number. Useful for insider threat and
+//              departing-employee investigations.
+// Tuning:      Approved encrypted USB devices can be excluded by SerialNumber.
+// Reference:   https://attack.mitre.org/techniques/T1052/001/
+// ========================================================================================
+
+let lookback = 7d;
+let usb = DeviceEvents
+    | where Timestamp > ago(lookback)
+    | where ActionType == "UsbDriveMounted"
+    | extend AF = parse_json(AdditionalFields)
+    | extend DriveLetter = tostring(AF.DriveLetter), ProductName = tostring(AF.ProductName), SerialNumber = tostring(AF.SerialNumber)
+    | where isnotempty(DriveLetter)
+    | project MountTime = Timestamp, DeviceId, DriveLetter, ProductName, SerialNumber;
+DeviceFileEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("FileCreated","FileModified")
+| extend FileDrive = toupper(substring(FolderPath, 0, 2))
+| join kind=inner usb on DeviceId
+| where FileDrive startswith toupper(DriveLetter) and Timestamp >= MountTime
+| extend Ext = tolower(tostring(split(FileName, ".")[-1]))
+| summarize Files = dcount(FolderPath), Extensions = make_set(Ext, 20), SampleFiles = make_set(FileName, 20), FirstWrite = min(Timestamp), LastWrite = max(Timestamp)
+    by DeviceName, InitiatingProcessAccountName, DriveLetter, ProductName, SerialNumber
+| where Files >= 20
+| order by Files desc

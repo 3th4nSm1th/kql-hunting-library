@@ -1,0 +1,24 @@
+// ========================================================================================
+// ID:          PER-005
+// Title:       Services created or reconfigured from the command line
+// Tactic:      Persistence
+// MITRE:       T1543.003
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: sc.exe create/config and PowerShell New-Service with the binPath and any
+//              remote target extracted. Useful for spotting persistence and remote service-
+//              based execution.
+// Tuning:      Installers commonly call sc config to set start types; focus on binPath
+//              values outside Program Files and System32.
+// Reference:   https://attack.mitre.org/techniques/T1543/003/
+// ========================================================================================
+
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where (FileName =~ "sc.exe" and ProcessCommandLine matches regex @"(?i)\s(create|config)\s")
+     or (FileName in~ ("powershell.exe","pwsh.exe") and ProcessCommandLine has "New-Service")
+| extend BinPath = extract(@"(?i)binpath=\s*(.+?)(\s+\w+=|$)", 1, ProcessCommandLine),
+         RemoteHost = extract(@"(?i)sc(\.exe)?\W*\s+(\\\\\S+)", 2, ProcessCommandLine)
+| project Timestamp, DeviceName, AccountName, RemoteHost, BinPath, ProcessCommandLine, InitiatingProcessFileName
+| order by Timestamp desc

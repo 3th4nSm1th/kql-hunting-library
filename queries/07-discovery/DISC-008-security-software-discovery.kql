@@ -1,0 +1,21 @@
+// ========================================================================================
+// ID:          DISC-008
+// Title:       Security software discovery
+// Tactic:      Discovery
+// MITRE:       T1518.001
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: Queries against SecurityCenter2, Defender status cmdlets, tasklist piped
+//              into findstr for EDR names, sc query for security services, filter driver
+//              listing with fltmc, and firewall state checks. Attackers check what is
+//              watching before acting.
+// Tuning:      Health check scripts may query Defender status; exclude by parent.
+// Reference:   https://attack.mitre.org/techniques/T1518/001/
+// ========================================================================================
+
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where ProcessCommandLine matches regex @"(?i)root\\SecurityCenter2|AntiVirusProduct|Get-MpComputerStatus|Get-MpPreference|findstr.*(defender|sentinel|crowdstrike|falcon|cylance|carbon|sophos|symantec|mcafee|eset|kaspersky|msmpeng|sense|tanium)|sc(\.exe)?\W*\s+query\s+.*(windefend|sense|csagent|sentinel)|fltmc(\.exe)?\W*(\s+(instances|filters))?\s*$|netsh\s+advfirewall\s+show"
+| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+| order by Timestamp desc

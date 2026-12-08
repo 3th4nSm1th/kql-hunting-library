@@ -1,0 +1,26 @@
+// ========================================================================================
+// ID:          EXF-002
+// Title:       Non-browser processes contacting file-sharing and cloud storage sites
+// Tactic:      Exfiltration
+// MITRE:       T1567.002
+// Platform:    Defender XDR
+// Tables:      DeviceNetworkEvents
+// Description: Connections to MEGA, Dropbox, Google Drive, personal OneDrive, Box,
+//              WeTransfer, SendSpace, MediaFire, pCloud, anonymous file hosts and
+//              S3-compatible storage providers from anything other than a browser or the
+//              official sync client.
+// Tuning:      Generic cloud endpoints (blob.core.windows.net, amazonaws.com) are left out
+//              on purpose because they are too noisy; add tenant-specific bucket names if
+//              you want them.
+// Reference:   https://attack.mitre.org/techniques/T1567/002/
+// ========================================================================================
+
+let lookback = 7d;
+let storage = @"(?i)(mega\.nz|mega\.co\.nz|mega\.io|dropbox(usercontent)?\.com|dropboxapi\.com|drive\.google\.com|docs\.google\.com|onedrive\.live\.com|1drv\.ms|storage\.live\.com|box\.com|boxcloud\.com|wetransfer\.(com|net)|sendspace\.com|mediafire\.com|pcloud\.com|icedrive\.net|filemail\.com|gofile\.io|transfer\.sh|file\.io|catbox\.moe|ufile\.io|tmpfiles\.org|backblazeb2\.com|wasabisys\.com|anonfiles|bayfiles)$";
+DeviceNetworkEvents
+| where Timestamp > ago(lookback)
+| where RemoteUrl matches regex storage
+| where InitiatingProcessFileName !in~ ("chrome.exe","msedge.exe","firefox.exe","brave.exe","opera.exe","vivaldi.exe","onedrive.exe","dropbox.exe","googledrivefs.exe","box.exe","teams.exe","ms-teams.exe","outlook.exe","MsSense.exe","svchost.exe","SearchApp.exe")
+| summarize Connections = count(), Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 10), Urls = make_set(RemoteUrl, 15)
+    by InitiatingProcessFileName, InitiatingProcessFolderPath
+| order by Devices asc

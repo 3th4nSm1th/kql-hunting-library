@@ -1,0 +1,37 @@
+// ========================================================================================
+// ID:          PRV-003
+// Title:       Known vulnerable or abused driver loads (BYOVD)
+// Tactic:      Privilege Escalation
+// MITRE:       T1068, T1014, T1562.001
+// Platform:    Defender XDR
+// Tables:      DeviceEvents, DeviceFileEvents
+// Description: Loads or drops of drivers commonly abused to kill EDR or gain kernel access
+//              (RTCore64, gdrv, dbutil, aswArPot, mhyprot, zamguard and others), plus any
+//              .sys file loaded or written from user-writable paths.
+// Tuning:      For full coverage, pull the loldrivers.io hash list with externaldata and
+//              match on SHA1/SHA256 rather than file name, since names are trivially
+//              changed.
+// Reference:   https://attack.mitre.org/techniques/T1068/
+// Reference:   https://attack.mitre.org/techniques/T1014/
+// Reference:   https://attack.mitre.org/techniques/T1562/001/
+// ========================================================================================
+
+let lookback = 30d;
+let abusedDrivers = dynamic(["rtcore64.sys","rtcore32.sys","gdrv.sys","dbutil_2_3.sys","dbutildrv2.sys","aswarpot.sys","kprocesshacker.sys","procexp152.sys","mhyprot2.sys","mhyprot3.sys","zamguard64.sys","zam64.sys","iqvw64e.sys","asio.sys","asio2.sys","asio3.sys","winring0x64.sys","atillk64.sys","ene.sys","speedfan.sys","cpuz141.sys","nicm.sys","nscm.sys","hwrwdrv.sys","truesight.sys","viragt64.sys","echo_driver.sys","wnbios.sys","physmem.sys","rentdrv2.sys","ksapi64.sys","gmer64.sys"]);
+let userPaths = @"(?i)\\(Users|ProgramData|Windows\\Temp|Temp|PerfLogs)\\";
+union
+(
+    DeviceEvents
+    | where Timestamp > ago(lookback)
+    | where ActionType == "DriverLoad"
+    | where FileName in~ (abusedDrivers) or FolderPath matches regex userPaths
+    | project Timestamp, DeviceName, Signal = "DriverLoad", FileName, FolderPath, SHA1, InitiatingProcessFileName, InitiatingProcessCommandLine
+),
+(
+    DeviceFileEvents
+    | where Timestamp > ago(lookback)
+    | where ActionType == "FileCreated" and FileName endswith ".sys"
+    | where FileName in~ (abusedDrivers) or FolderPath matches regex userPaths
+    | project Timestamp, DeviceName, Signal = "DriverFileDropped", FileName, FolderPath, SHA1, InitiatingProcessFileName, InitiatingProcessCommandLine
+)
+| order by Timestamp desc

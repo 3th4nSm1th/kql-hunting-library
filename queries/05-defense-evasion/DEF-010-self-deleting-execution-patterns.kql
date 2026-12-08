@@ -1,0 +1,20 @@
+// ========================================================================================
+// ID:          DEF-010
+// Title:       Self-deleting execution patterns
+// Tactic:      Defense Evasion
+// MITRE:       T1070.004
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: cmd.exe one-liners that wait with ping, timeout or choice and then delete a
+//              file, a common way malware and loaders remove themselves after execution.
+// Tuning:      Some uninstallers use the same trick; check what file is being deleted.
+// Reference:   https://attack.mitre.org/techniques/T1070/004/
+// ========================================================================================
+
+let lookback = 30d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where FileName =~ "cmd.exe"
+| where ProcessCommandLine matches regex @"(?i)(ping\s+(-n\s+\d+\s+)?(127\.0\.0\.1|localhost|1\.1\.1\.1|0\.0\.0\.0)|timeout\s+(/t\s+)?\d+|choice\s+/c).*(&|&&)\s*del\s"
+| project Timestamp, DeviceName, AccountName, ProcessCommandLine, InitiatingProcessFileName, InitiatingProcessFolderPath
+| order by Timestamp desc

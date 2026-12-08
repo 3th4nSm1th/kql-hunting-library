@@ -1,0 +1,28 @@
+// ========================================================================================
+// ID:          LAT-005
+// Title:       Single account authenticating to many devices over the network
+// Tactic:      Lateral Movement
+// MITRE:       T1021.002, T1078
+// Platform:    Defender XDR
+// Tables:      DeviceLogonEvents
+// Description: Non-machine user accounts with successful network logons on ten or more
+//              devices within an hour, including how many of those were with local admin
+//              rights. Typical of credential reuse, PsExec sweeps and ransomware
+//              deployment.
+// Tuning:      Vulnerability scanner, backup and deployment service accounts must be
+//              excluded.
+// Reference:   https://attack.mitre.org/techniques/T1021/002/
+// Reference:   https://attack.mitre.org/techniques/T1078/
+// ========================================================================================
+
+let lookback = 1d;
+DeviceLogonEvents
+| where Timestamp > ago(lookback)
+| where LogonType == "Network" and ActionType == "LogonSuccess"
+| where AccountName !endswith "$" and AccountSid !in ("S-1-5-18","S-1-5-19","S-1-5-20")
+| where isnotempty(RemoteIP) and RemoteIPType != "Loopback"
+| summarize Devices = dcount(DeviceName), DeviceSample = make_set(DeviceName, 25), Sources = make_set(RemoteIP, 10),
+            LocalAdminOn = dcountif(DeviceName, IsLocalAdmin == true)
+    by AccountDomain, AccountName, bin(Timestamp, 1h)
+| where Devices >= 10
+| order by Devices desc

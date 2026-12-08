@@ -1,0 +1,29 @@
+// ========================================================================================
+// ID:          TRI-004
+// Title:       User activity timeline across endpoint, identity, cloud and email
+// Tactic:      Triage and IR Utilities
+// MITRE:       N/A
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents, DeviceLogonEvents, IdentityLogonEvents, CloudAppEvents,
+//              EmailEvents, UrlClickEvents, AlertEvidence
+// Description: Everything one user did or had happen to them across the XDR tables,
+//              normalized into Where and Detail columns. Set targetUser (sAMAccountName)
+//              and targetUpn.
+// Tuning:      For Entra sign-in detail in Sentinel, add a SigninLogs leg using
+//              TimeGenerated.
+// ========================================================================================
+
+let lookback = 3d;
+let targetUser = "jdoe";
+let targetUpn = "jdoe@contoso.com";
+union
+(DeviceProcessEvents | where AccountName =~ targetUser | extend Table = "Process", Where = DeviceName, Detail = ProcessCommandLine),
+(DeviceLogonEvents | where AccountName =~ targetUser | extend Table = "DeviceLogon", Where = DeviceName, Detail = strcat(ActionType, " ", LogonType, " from ", RemoteIP)),
+(IdentityLogonEvents | where AccountUpn =~ targetUpn or AccountName =~ targetUser | extend Table = "IdentityLogon", Where = coalesce(DestinationDeviceName, Application), Detail = strcat(ActionType, " ", Protocol, " ", LogonType, " ", FailureReason, " from ", IPAddress)),
+(CloudAppEvents | where tostring(RawEventData.UserId) =~ targetUpn | extend Table = "CloudApp", Where = strcat(Application, " ", IPAddress), Detail = strcat(ActionType, " ", ObjectName)),
+(EmailEvents | where RecipientEmailAddress =~ targetUpn or SenderFromAddress =~ targetUpn | extend Table = "Email", Where = DeliveryLocation, Detail = strcat(EmailDirection, " | ", SenderFromAddress, " -> ", RecipientEmailAddress, " | ", Subject)),
+(UrlClickEvents | where AccountUpn =~ targetUpn | extend Table = "UrlClick", Where = IPAddress, Detail = strcat(ActionType, " ", Url)),
+(AlertEvidence | where AccountName =~ targetUser or AccountUpn =~ targetUpn | extend Table = "Alert", Where = DeviceName, Detail = Title)
+| where Timestamp > ago(lookback)
+| project Timestamp, Table, ActionType, Where, Detail
+| order by Timestamp asc

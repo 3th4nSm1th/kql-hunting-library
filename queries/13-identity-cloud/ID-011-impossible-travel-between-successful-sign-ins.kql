@@ -1,0 +1,33 @@
+// ========================================================================================
+// ID:          ID-011
+// Title:       Impossible travel between successful sign-ins
+// Tactic:      Identity and Cloud (Entra ID / M365)
+// MITRE:       T1078.004
+// Platform:    Sentinel
+// Tables:      SigninLogs
+// Description: Consecutive successful sign-ins for the same user from different countries
+//              where the implied travel speed exceeds 900 km/h or the gap is under two
+//              hours.
+// Tuning:      VPNs and mobile carriers with distant egress points cause false positives;
+//              exclude corporate VPN IPs.
+// Reference:   https://attack.mitre.org/techniques/T1078/004/
+// ========================================================================================
+
+let lookback = 1d;
+let windowHrs = 2.0;
+SigninLogs
+| where TimeGenerated > ago(lookback)
+| where ResultType == "0"
+| extend Country = tostring(LocationDetails.countryOrRegion),
+         Lat = todouble(LocationDetails.geoCoordinates.latitude), Lon = todouble(LocationDetails.geoCoordinates.longitude)
+| where isnotempty(Country)
+| project TimeGenerated, UserPrincipalName, IPAddress, Country, Lat, Lon, AppDisplayName
+| sort by UserPrincipalName asc, TimeGenerated asc
+| extend PrevUser = prev(UserPrincipalName), PrevTime = prev(TimeGenerated), PrevCountry = prev(Country), PrevIP = prev(IPAddress), PrevLat = prev(Lat), PrevLon = prev(Lon)
+| where UserPrincipalName == PrevUser and Country != PrevCountry
+| extend Hours = datetime_diff("minute", TimeGenerated, PrevTime) / 60.0
+| extend KM = round(geo_distance_2points(Lon, Lat, PrevLon, PrevLat) / 1000.0, 0)
+| extend SpeedKmh = iff(Hours > 0, round(KM / Hours, 0), real(null))
+| where Hours <= windowHrs or SpeedKmh > 900
+| project UserPrincipalName, PrevTime, PrevCountry, PrevIP, TimeGenerated, Country, IPAddress, Hours, KM, SpeedKmh, AppDisplayName
+| order by SpeedKmh desc

@@ -1,0 +1,25 @@
+// ========================================================================================
+// ID:          IMP-005
+// Title:       Bulk stopping of backup, database and security services
+// Tactic:      Impact
+// MITRE:       T1489, T1562.001
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: Three or more stop, disable or kill commands within ten minutes targeting
+//              SQL, Exchange, Veeam and other backup products, VSS, hypervisor services or
+//              security agents. Ransomware does this to release file locks and blind
+//              defenses before encryption.
+// Tuning:      Patch windows and backup jobs may stop SQL or VSS; look for the breadth of
+//              services hit.
+// Reference:   https://attack.mitre.org/techniques/T1489/
+// Reference:   https://attack.mitre.org/techniques/T1562/001/
+// ========================================================================================
+
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where ProcessCommandLine matches regex @"(?i)(net1?(\.exe)?\W*\s+stop|sc(\.exe)?\W*\s+(stop|config\s+\S+\s+start=\s*disabled)|taskkill(\.exe)?\W*\s+.*/im|Stop-Service|Set-Service.*-StartupType\s+Disabled).*(sql|veeam|backup|vss|sophos|msexchange|oracle|mysql|postgres|acronis|bacula|arcserve|commvault|wbengine|memtas|mepocs|sentinel|defender|vmms|vmware|hyper-v)"
+| summarize Commands = count(), CommandSample = make_set(ProcessCommandLine, 25), Start = min(Timestamp), End = max(Timestamp)
+    by DeviceName, AccountName, InitiatingProcessFileName, bin(Timestamp, 10m)
+| where Commands >= 3
+| order by Commands desc

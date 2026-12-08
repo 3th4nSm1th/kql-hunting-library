@@ -1,0 +1,38 @@
+// ========================================================================================
+// ID:          EML-006
+// Title:       Email attachments later written or executed on endpoints
+// Tactic:      Email Threats
+// MITRE:       T1204.002, T1566.001
+// Platform:    Defender XDR
+// Tables:      EmailAttachmentInfo, DeviceFileEvents, DeviceProcessEvents
+// Description: Attachment hashes from the last week that appear on endpoints as written
+//              files or executed processes, linking the email delivery to host activity.
+//              Executed rows are the priority.
+// Tuning:      Documents opened from Outlook are routinely written to the cache folder;
+//              FileWritten rows are context, Executed rows are action items.
+// Reference:   https://attack.mitre.org/techniques/T1204/002/
+// Reference:   https://attack.mitre.org/techniques/T1566/001/
+// ========================================================================================
+
+let lookback = 7d;
+let attachments = EmailAttachmentInfo
+    | where Timestamp > ago(lookback)
+    | where isnotempty(SHA256)
+    | project EmailTime = Timestamp, SHA256, AttachmentName = FileName, SenderFromAddress, RecipientEmailAddress;
+let hashes = attachments | distinct SHA256;
+union
+(
+    DeviceFileEvents
+    | where Timestamp > ago(lookback)
+    | where SHA256 in (hashes)
+    | join kind=inner attachments on SHA256
+    | project Timestamp, DeviceName, Signal = "FileWritten", FileName, FolderPath, AttachmentName, SenderFromAddress, RecipientEmailAddress, EmailTime
+),
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where SHA256 in (hashes)
+    | join kind=inner attachments on SHA256
+    | project Timestamp, DeviceName, Signal = "Executed", FileName, FolderPath, AttachmentName, SenderFromAddress, RecipientEmailAddress, EmailTime
+)
+| order by Signal asc, Timestamp desc

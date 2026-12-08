@@ -1,0 +1,30 @@
+// ========================================================================================
+// ID:          C2-004
+// Title:       Tor usage
+// Tactic:      Command and Control
+// MITRE:       T1090.003
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents, DeviceNetworkEvents
+// Description: Tor and pluggable-transport binaries, torrc configuration on the command
+//              line, connections to default Tor ports, and onion or tor2web domains.
+// Tuning:      For exit-node coverage, load the Tor bulk exit list with externaldata and
+//              match RemoteIP or sign-in IPAddress.
+// Reference:   https://attack.mitre.org/techniques/T1090/003/
+// ========================================================================================
+
+let lookback = 7d;
+union
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where FileName in~ ("tor.exe","obfs4proxy.exe","snowflake-client.exe","lyrebird.exe") or ProcessCommandLine has_any ("torrc","SocksPort","ControlPort")
+    | project Timestamp, DeviceName, Signal = "Process", Detail = ProcessCommandLine, Process = FileName
+),
+(
+    DeviceNetworkEvents
+    | where Timestamp > ago(lookback)
+    | where (RemotePort in (9001, 9030, 9050, 9051, 9150, 9151) and RemoteIPType in ("Public","Loopback"))
+         or RemoteUrl endswith ".onion" or RemoteUrl matches regex @"(?i)\.onion\.(ly|to|ws|pet|link)$|tor2web"
+    | project Timestamp, DeviceName, Signal = "Network", Detail = strcat(RemoteIP, ":", RemotePort, " ", RemoteUrl), Process = InitiatingProcessFileName
+)
+| order by Timestamp desc

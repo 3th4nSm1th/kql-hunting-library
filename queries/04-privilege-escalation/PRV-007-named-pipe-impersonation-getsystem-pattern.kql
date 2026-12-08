@@ -1,0 +1,21 @@
+// ========================================================================================
+// ID:          PRV-007
+// Title:       Named pipe impersonation (getsystem pattern)
+// Tactic:      Privilege Escalation
+// MITRE:       T1134.001
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: cmd.exe writing to a named pipe with echo, which is how Meterpreter and
+//              Cobalt Strike getsystem trick a service into connecting so its SYSTEM token
+//              can be impersonated. Typically spawned by services.exe.
+// Tuning:      Practically no legitimate software does this.
+// Reference:   https://attack.mitre.org/techniques/T1134/001/
+// ========================================================================================
+
+let lookback = 30d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where FileName =~ "cmd.exe"
+| where ProcessCommandLine matches regex @"(?i)echo\s+\S+\s*>\s*\\\\\.\\pipe\\"
+| project Timestamp, DeviceName, AccountName, ProcessCommandLine, InitiatingProcessFileName, InitiatingProcessCommandLine
+| order by Timestamp desc

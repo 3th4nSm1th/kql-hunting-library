@@ -1,0 +1,32 @@
+// ========================================================================================
+// ID:          IA-001
+// Title:       Risky attachment types delivered to inboxes
+// Tactic:      Initial Access
+// MITRE:       T1566.001
+// Platform:    Defender XDR
+// Tables:      EmailAttachmentInfo, EmailEvents
+// Description: Inbound messages delivered to a mailbox carrying container, script,
+//              shortcut, OneNote, HTML/SVG or macro-enabled attachments often used for
+//              initial access. Grouped by sender and file so campaigns stand out.
+// Tuning:      Trim the extension list to what your mail filter does not already block.
+//              Exclude known business senders that legitimately send archives.
+// Reference:   https://attack.mitre.org/techniques/T1566/001/
+// ========================================================================================
+
+let lookback = 7d;
+let riskyExt = dynamic(["iso","img","vhd","vhdx","lnk","hta","js","jse","vbs","vbe","wsf","wsh","one","svg","html","htm","xll","docm","xlsm","pptm","msi","exe","scr","cab","zip","7z","rar"]);
+EmailAttachmentInfo
+| where Timestamp > ago(lookback)
+| extend Ext = tolower(tostring(split(FileName, ".")[-1]))
+| where Ext in (riskyExt)
+| join kind=inner (
+    EmailEvents
+    | where Timestamp > ago(lookback)
+    | where EmailDirection == "Inbound" and DeliveryAction == "Delivered"
+    | project NetworkMessageId, RecipientEmailAddress, Subject, DeliveryLocation, ThreatTypes
+    ) on NetworkMessageId, RecipientEmailAddress
+| summarize Recipients = dcount(RecipientEmailAddress), RecipientSample = make_set(RecipientEmailAddress, 20),
+            Subjects = make_set(Subject, 5), Locations = make_set(DeliveryLocation),
+            FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    by SenderFromAddress, FileName, Ext, SHA256
+| order by Recipients desc

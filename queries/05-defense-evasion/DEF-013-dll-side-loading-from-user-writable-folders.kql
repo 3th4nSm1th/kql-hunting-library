@@ -1,0 +1,31 @@
+// ========================================================================================
+// ID:          DEF-013
+// Title:       DLL side-loading from user-writable folders
+// Tactic:      Defense Evasion
+// MITRE:       T1574.002
+// Platform:    Defender XDR
+// Tables:      DeviceImageLoadEvents, DeviceFileCertificateInfo
+// Description: Processes running from user-writable folders that load an unsigned or
+//              untrusted DLL from their own directory, the pattern produced when a signed
+//              binary is copied next to a malicious DLL.
+// Tuning:      Portable apps and some per-user installers load DLLs from their own folder;
+//              low device counts and missing signers are the strongest leads.
+// Reference:   https://attack.mitre.org/techniques/T1574/002/
+// ========================================================================================
+
+let lookback = 7d;
+let userPaths = @"(?i)^c:\\(users\\[^\\]+\\(appdata|downloads|desktop|documents|music|pictures)|programdata|users\\public|windows\\temp|perflogs)\\";
+DeviceImageLoadEvents
+| where Timestamp > ago(lookback)
+| where InitiatingProcessFolderPath matches regex userPaths
+| extend ProcDir = tostring(parse_path(InitiatingProcessFolderPath).DirectoryPath), DllDir = tostring(parse_path(FolderPath).DirectoryPath)
+| where ProcDir =~ DllDir
+| join kind=leftouter (
+    DeviceFileCertificateInfo
+    | where Timestamp > ago(30d)
+    | summarize arg_max(Timestamp, Signer, IsSigned, IsTrusted) by SHA1
+    ) on SHA1
+| where isnull(IsSigned) or IsSigned == false or IsTrusted == false
+| summarize Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 5), FirstSeen = min(Timestamp)
+    by InitiatingProcessFileName, InitiatingProcessFolderPath, DllName = FileName, FolderPath, SHA1, Signer
+| order by Devices asc

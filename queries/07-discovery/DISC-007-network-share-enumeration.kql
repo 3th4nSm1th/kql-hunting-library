@@ -1,0 +1,22 @@
+// ========================================================================================
+// ID:          DISC-007
+// Title:       Network share enumeration
+// Tactic:      Discovery
+// MITRE:       T1135
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: net view and net share, PowerView share finders, Snaffler and SharpShares.
+//              Attackers map file shares to find data for collection and targets for
+//              ransomware.
+// Tuning:      net view on a single host is low signal; tool names like Snaffler are high
+//              signal.
+// Reference:   https://attack.mitre.org/techniques/T1135/
+// ========================================================================================
+
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where ProcessCommandLine matches regex @"(?i)net1?(\.exe)?\W*\s+(view|share)\b|Invoke-ShareFinder|Find-DomainShare|Find-InterestingDomainShareFile|Get-SmbShare\s+-CimSession|Snaffler|SharpShares"
+| summarize Executions = count(), Commands = make_set(ProcessCommandLine, 20), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    by DeviceName, AccountName, InitiatingProcessFileName
+| order by Executions desc

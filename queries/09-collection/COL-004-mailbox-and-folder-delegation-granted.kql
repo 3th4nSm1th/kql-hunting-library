@@ -1,0 +1,24 @@
+// ========================================================================================
+// ID:          COL-004
+// Title:       Mailbox and folder delegation granted
+// Tactic:      Collection
+// MITRE:       T1098.002, T1114.002
+// Platform:    Defender XDR
+// Tables:      CloudAppEvents
+// Description: FullAccess, SendAs, SendOnBehalf and folder-level permissions added to
+//              mailboxes. Attackers grant themselves access to executive or finance
+//              mailboxes for persistence and BEC.
+// Tuning:      Assistants and shared mailboxes legitimately receive delegation; verify
+//              against service desk tickets.
+// Reference:   https://attack.mitre.org/techniques/T1098/002/
+// Reference:   https://attack.mitre.org/techniques/T1114/002/
+// ========================================================================================
+
+let lookback = 30d;
+CloudAppEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("Add-MailboxPermission","Add-RecipientPermission","Add-MailboxFolderPermission","Set-MailboxFolderPermission","Add-ADPermission","Set-Mailbox")
+| extend Params = tostring(parse_json(RawEventData).Parameters)
+| where ActionType != "Set-Mailbox" or Params has "GrantSendOnBehalfTo"
+| project Timestamp, AccountDisplayName, ActionType, ObjectName, Params, IPAddress
+| order by Timestamp desc

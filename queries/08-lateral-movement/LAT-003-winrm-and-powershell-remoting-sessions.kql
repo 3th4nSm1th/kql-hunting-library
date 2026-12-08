@@ -1,0 +1,22 @@
+// ========================================================================================
+// ID:          LAT-003
+// Title:       WinRM and PowerShell remoting sessions
+// Tactic:      Lateral Movement
+// MITRE:       T1021.006
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: Processes launched under wsmprovhost.exe (the WinRM plugin host), which
+//              indicates an inbound PowerShell remoting session, grouped by device, account
+//              and child.
+// Tuning:      Normal on servers managed with PowerShell remoting; unusual on workstations
+//              or from non-admin accounts.
+// Reference:   https://attack.mitre.org/techniques/T1021/006/
+// ========================================================================================
+
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where InitiatingProcessFileName =~ "wsmprovhost.exe"
+| summarize Executions = count(), Commands = make_set(ProcessCommandLine, 25), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    by DeviceName, AccountName, FileName
+| order by Executions desc

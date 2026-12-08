@@ -1,0 +1,23 @@
+// ========================================================================================
+// ID:          DISC-001
+// Title:       Privileged group enumeration
+// Tactic:      Discovery
+// MITRE:       T1069.002, T1069.001
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: net, PowerShell and dsquery commands listing members of Domain Admins,
+//              Enterprise Admins, local Administrators and other privileged groups. Early-
+//              stage reconnaissance after initial access.
+// Tuning:      Helpdesk staff run some of these; focus on workstations of non-IT users and
+//              unusual parent processes.
+// Reference:   https://attack.mitre.org/techniques/T1069/002/
+// Reference:   https://attack.mitre.org/techniques/T1069/001/
+// ========================================================================================
+
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where FileName in~ ("net.exe","net1.exe","powershell.exe","pwsh.exe","dsquery.exe")
+| where ProcessCommandLine matches regex @"(?i)group\s+\W?(domain admins|enterprise admins|schema admins|administrators|domain controllers|exchange trusted subsystem|key admins)\W?.*/do(main)?|localgroup\s+\W?administrators|Get-ADGroupMember.*admin|Get-NetGroupMember|Get-DomainGroupMember|dsquery\s+group"
+| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+| order by Timestamp desc

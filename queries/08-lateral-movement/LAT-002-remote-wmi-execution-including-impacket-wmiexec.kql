@@ -1,0 +1,23 @@
+// ========================================================================================
+// ID:          LAT-002
+// Title:       Remote WMI execution (including Impacket wmiexec)
+// Tactic:      Lateral Movement
+// MITRE:       T1047, T1021
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: Shells spawned by wmiprvse.exe, with a flag for the exact wmiexec output-
+//              redirection pattern to the loopback ADMIN$ share.
+// Tuning:      SCCM and monitoring agents spawn processes through WMI; filter on
+//              ImpacketPattern first, then review the rest by account.
+// Reference:   https://attack.mitre.org/techniques/T1047/
+// Reference:   https://attack.mitre.org/techniques/T1021/
+// ========================================================================================
+
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where InitiatingProcessFileName =~ "wmiprvse.exe"
+| where FileName in~ ("cmd.exe","powershell.exe","pwsh.exe","mshta.exe","rundll32.exe")
+| extend ImpacketPattern = ProcessCommandLine matches regex @"(?i)cmd(\.exe)?\s+/Q\s+/c\s+.*1>\s*\\\\127\.0\.0\.1\\ADMIN\$\\__\d+"
+| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine, ImpacketPattern
+| order by ImpacketPattern desc, Timestamp desc

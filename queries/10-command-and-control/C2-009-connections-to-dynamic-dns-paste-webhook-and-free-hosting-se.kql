@@ -1,0 +1,27 @@
+// ========================================================================================
+// ID:          C2-009
+// Title:       Connections to dynamic DNS, paste, webhook and free-hosting services
+// Tactic:      Command and Control
+// MITRE:       T1102, T1568, T1071.001
+// Platform:    Defender XDR
+// Tables:      DeviceNetworkEvents
+// Description: Non-browser processes contacting dynamic DNS providers, Cloudflare
+//              Workers/Pages, paste sites, request catchers, anonymous file hosts,
+//              Discord/Telegram APIs and raw GitHub content. These are popular for staging
+//              payloads and lightweight C2.
+// Tuning:      Developer tooling hits raw.githubusercontent.com; remove it from the list if
+//              too noisy.
+// Reference:   https://attack.mitre.org/techniques/T1102/
+// Reference:   https://attack.mitre.org/techniques/T1568/
+// Reference:   https://attack.mitre.org/techniques/T1071/001/
+// ========================================================================================
+
+let lookback = 7d;
+let abused = @"(?i)(duckdns\.org|no-ip\.(com|org|biz|info)|ddns\.net|hopto\.org|zapto\.org|sytes\.net|servebeer\.com|serveftp\.com|myftp\.(biz|org)|dynu\.(com|net)|afraid\.org|trycloudflare\.com|workers\.dev|pages\.dev|glitch\.me|webhook\.site|requestbin\.(net|com)|pipedream\.net|pastebin\.com|paste\.ee|hastebin\.com|rentry\.co|transfer\.sh|temp\.sh|file\.io|0x0\.st|bashupload\.com|gofile\.io|catbox\.moe|discord(app)?\.com|cdn\.discordapp\.com|api\.telegram\.org|raw\.githubusercontent\.com|gist\.githubusercontent\.com|ipfs\.io|dweb\.link|000webhostapp\.com)$";
+DeviceNetworkEvents
+| where Timestamp > ago(lookback)
+| where RemoteUrl matches regex abused
+| where InitiatingProcessFileName !in~ ("chrome.exe","msedge.exe","firefox.exe","brave.exe","opera.exe","vivaldi.exe","discord.exe","telegram.exe")
+| summarize Connections = count(), Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 10), SampleCmd = take_any(InitiatingProcessCommandLine)
+    by RemoteUrl, InitiatingProcessFileName
+| order by Devices asc

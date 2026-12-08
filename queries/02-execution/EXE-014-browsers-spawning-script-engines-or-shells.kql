@@ -1,0 +1,25 @@
+// ========================================================================================
+// ID:          EXE-014
+// Title:       Browsers spawning script engines or shells
+// Tactic:      Execution
+// MITRE:       T1189, T1204.001, T1027.006
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: Chrome, Edge, Firefox and other browsers launching PowerShell, cmd, script
+//              hosts, mshta, rundll32 or regsvr32. Can indicate browser exploitation, HTML
+//              smuggling follow-through or malicious extensions.
+// Tuning:      Native messaging hosts for extensions launch through cmd with a chrome-
+//              extension or moz-extension origin; those are excluded.
+// Reference:   https://attack.mitre.org/techniques/T1189/
+// Reference:   https://attack.mitre.org/techniques/T1204/001/
+// Reference:   https://attack.mitre.org/techniques/T1027/006/
+// ========================================================================================
+
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where InitiatingProcessFileName in~ ("chrome.exe","msedge.exe","firefox.exe","iexplore.exe","brave.exe","opera.exe","vivaldi.exe")
+| where FileName in~ ("powershell.exe","pwsh.exe","cmd.exe","wscript.exe","cscript.exe","mshta.exe","rundll32.exe","regsvr32.exe","bitsadmin.exe","certutil.exe")
+| where not(ProcessCommandLine has_any ("chrome-extension://","moz-extension://"))
+| project Timestamp, DeviceName, AccountName, InitiatingProcessFileName, FileName, ProcessCommandLine
+| order by Timestamp desc

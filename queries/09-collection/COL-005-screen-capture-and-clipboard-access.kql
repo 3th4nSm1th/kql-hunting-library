@@ -1,0 +1,22 @@
+// ========================================================================================
+// ID:          COL-005
+// Title:       Screen capture and clipboard access
+// Tactic:      Collection
+// MITRE:       T1113, T1115
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: PowerShell and other tools capturing the screen (CopyFromScreen,
+//              Windows.Forms.Screen, NirCmd, Problem Steps Recorder) or reading the
+//              clipboard.
+// Tuning:      Support tools and Snipping Tool do not use these command lines; PSR use by
+//              end users is occasionally legitimate.
+// Reference:   https://attack.mitre.org/techniques/T1113/
+// Reference:   https://attack.mitre.org/techniques/T1115/
+// ========================================================================================
+
+let lookback = 30d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where ProcessCommandLine matches regex @"(?i)CopyFromScreen|System\.Windows\.Forms\.Screen|Get-Clipboard|Windows\.Forms\.Clipboard|GetClipboardData|nircmd.*savescreenshot|psr(\.exe)?\W*\s+/start"
+| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+| order by Timestamp desc

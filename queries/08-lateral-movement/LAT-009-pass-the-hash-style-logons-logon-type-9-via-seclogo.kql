@@ -1,0 +1,22 @@
+// ========================================================================================
+// ID:          LAT-009
+// Title:       Pass-the-hash style logons (logon type 9 via seclogo)
+// Tactic:      Lateral Movement
+// MITRE:       T1550.002
+// Platform:    Sentinel
+// Tables:      SecurityEvent
+// Description: Event 4624 logon type 9 (NewCredentials) through the seclogo logon process
+//              with Negotiate, the signature left by Mimikatz sekurlsa::pth and similar
+//              tools.
+// Tuning:      runas /netonly creates the same event; confirm whether the user actually
+//              used runas.
+// Reference:   https://attack.mitre.org/techniques/T1550/002/
+// ========================================================================================
+
+let lookback = 7d;
+SecurityEvent
+| where TimeGenerated > ago(lookback)
+| where EventID == 4624
+| where LogonType == 9 and LogonProcessName has "seclogo" and AuthenticationPackageName =~ "Negotiate"
+| project TimeGenerated, Computer, SubjectUserName, TargetUserName, TargetOutboundUserName, TargetOutboundDomainName, ProcessName, IpAddress
+| order by TimeGenerated desc

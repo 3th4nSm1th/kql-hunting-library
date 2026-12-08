@@ -1,0 +1,24 @@
+// ========================================================================================
+// ID:          PRV-002
+// Title:       Auto-elevating binaries spawning unexpected children
+// Tactic:      Privilege Escalation
+// MITRE:       T1548.002
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: Auto-elevate Windows binaries (fodhelper, computerdefaults, eventvwr, sdclt,
+//              slui, wsreset, changepk, cmstp and others) launching shells, script hosts or
+//              binaries outside the Windows directory. This is the execution half of a UAC
+//              bypass.
+// Tuning:      eventvwr legitimately launches mmc.exe; it is not in the shell list.
+// Reference:   https://attack.mitre.org/techniques/T1548/002/
+// ========================================================================================
+
+let lookback = 30d;
+let autoElevate = dynamic(["fodhelper.exe","computerdefaults.exe","eventvwr.exe","sdclt.exe","slui.exe","wsreset.exe","changepk.exe","cmstp.exe","dccw.exe","perfmon.exe","recdisc.exe","iscsicpl.exe","msconfig.exe"]);
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where InitiatingProcessFileName in~ (autoElevate)
+| where FileName in~ ("cmd.exe","powershell.exe","pwsh.exe","wscript.exe","cscript.exe","mshta.exe","rundll32.exe","regsvr32.exe","conhost.exe")
+     or not(FolderPath startswith @"C:\Windows\")
+| project Timestamp, DeviceName, AccountName, ProcessIntegrityLevel, InitiatingProcessFileName, FileName, FolderPath, ProcessCommandLine
+| order by Timestamp desc

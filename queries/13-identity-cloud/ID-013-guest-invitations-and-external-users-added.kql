@@ -1,0 +1,25 @@
+// ========================================================================================
+// ID:          ID-013
+// Title:       Guest invitations and external users added
+// Tactic:      Identity and Cloud (Entra ID / M365)
+// MITRE:       T1136.003, T1098
+// Platform:    Sentinel
+// Tables:      AuditLogs
+// Description: External user invitations, redemptions and #EXT# accounts added to the
+//              tenant or to groups, with the inviting actor.
+// Tuning:      Collaboration-heavy orgs will see many; look for guests added to privileged
+//              or sensitive groups.
+// Reference:   https://attack.mitre.org/techniques/T1136/003/
+// Reference:   https://attack.mitre.org/techniques/T1098/
+// ========================================================================================
+
+let lookback = 30d;
+AuditLogs
+| where TimeGenerated > ago(lookback)
+| where OperationName in ("Invite external user","Redeem external user invite","Add user","Add member to group")
+| extend TargetUpn = tostring(TargetResources[0].userPrincipalName),
+         GroupName = tostring(TargetResources[1].displayName),
+         Actor = coalesce(tostring(InitiatedBy.user.userPrincipalName), tostring(InitiatedBy.app.displayName))
+| where TargetUpn contains "#EXT#" or OperationName in ("Invite external user","Redeem external user invite")
+| project TimeGenerated, OperationName, Result, Actor, TargetUpn, GroupName
+| order by TimeGenerated desc

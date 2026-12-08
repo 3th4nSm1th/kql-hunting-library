@@ -1,0 +1,25 @@
+// ========================================================================================
+// ID:          DEF-009
+// Title:       Remote thread, APC and memory injection from suspicious sources
+// Tactic:      Defense Evasion
+// MITRE:       T1055
+// Platform:    Defender XDR
+// Tables:      DeviceEvents
+// Description: Cross-process injection telemetry (CreateRemoteThread, QueueUserAPC,
+//              SetThreadContext, remote memory allocation, LSASS writes) where the
+//              injecting process is a script host, LOLBin or binary running from a user-
+//              writable path.
+// Tuning:      Security tools and accessibility software inject widely; they are excluded
+//              implicitly by the initiator filter.
+// Reference:   https://attack.mitre.org/techniques/T1055/
+// ========================================================================================
+
+let lookback = 7d;
+DeviceEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("CreateRemoteThreadApiCall","QueueUserApcRemoteApiCall","SetThreadContextRemoteApiCall","NtAllocateVirtualMemoryRemoteApiCall","WriteToLsassProcessMemory")
+| where InitiatingProcessFolderPath matches regex @"(?i)\\(AppData|Temp|Users\\Public|ProgramData|Downloads)\\"
+     or InitiatingProcessFileName in~ ("powershell.exe","pwsh.exe","rundll32.exe","regsvr32.exe","mshta.exe","wscript.exe","cscript.exe","msbuild.exe","installutil.exe","cmd.exe","regasm.exe")
+| summarize Events = count(), ActionTypes = make_set(ActionType), Targets = make_set(FileName, 20), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    by DeviceName, InitiatingProcessFileName, InitiatingProcessFolderPath, InitiatingProcessSHA1
+| order by Events desc

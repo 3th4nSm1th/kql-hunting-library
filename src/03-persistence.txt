@@ -1,0 +1,314 @@
+#### ID: PER-001
+Title: Run and RunOnce registry autostarts
+MITRE: T1547.001
+Platform: Defender XDR
+Tables: DeviceRegistryEvents
+Description: Values written to Run, RunOnce, RunOnceEx and policy Run keys, flagged when the data points to user-writable paths, script hosts, LOLBins, URLs or encoded commands. Rare values across few devices rise to the top.
+Tuning: Updaters for Teams, OneDrive, Zoom and similar write here constantly; exclude by RegistryValueName after review.
+----
+let lookback = 7d;
+DeviceRegistryEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "RegistryValueSet"
+| where RegistryKey matches regex @"(?i)\\Software\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\(Run|RunOnce|RunOnceEx|RunServices|RunServicesOnce|Policies\\Explorer\\Run)(\\|$)"
+| extend Suspicious = RegistryValueData matches regex @"(?i)\\(AppData|Temp|Users\\Public|ProgramData|Downloads)\\|powershell|pwsh|cmd(\.exe)?\W*\s+/c|mshta|wscript|cscript|rundll32|regsvr32|https?://|-enc|frombase64"
+| summarize Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 10), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    by RegistryValueName, RegistryValueData, InitiatingProcessFileName, Suspicious
+| order by Suspicious desc, Devices asc
+
+#### ID: PER-002
+Title: Scheduled tasks created with suspicious actions
+MITRE: T1053.005
+Platform: Defender XDR
+Tables: DeviceEvents
+Description: ScheduledTaskCreated telemetry with the task command and arguments extracted from TaskContent, flagged when the action runs script hosts, LOLBins, shells, URLs or files in user-writable paths.
+Tuning: TaskContent format can vary between XML and JSON; both are parsed. Software updaters create many tasks; review the Suspicious rows first.
+----
+let lookback = 7d;
+DeviceEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "ScheduledTaskCreated"
+| extend AF = parse_json(AdditionalFields)
+| extend TaskName = tostring(AF.TaskName), TaskContent = tostring(AF.TaskContent)
+| extend TaskCommand = coalesce(extract(@"<Command>([^<]+)</Command>", 1, TaskContent), extract(@'"Command"\s*:\s*"([^"]+)"', 1, TaskContent))
+| extend TaskArgs = coalesce(extract(@"<Arguments>([^<]+)</Arguments>", 1, TaskContent), extract(@'"Arguments"\s*:\s*"([^"]+)"', 1, TaskContent))
+| extend Suspicious = strcat(TaskCommand, " ", TaskArgs) matches regex @"(?i)\\(AppData|Temp|Users\\Public|ProgramData|Downloads)\\|powershell|pwsh|cmd(\.exe)?|mshta|wscript|cscript|rundll32|regsvr32|https?://|-enc|frombase64|\.(js|vbs|hta|ps1|bat)\b"
+| project Timestamp, DeviceName, Actor = InitiatingProcessAccountName, TaskName, TaskCommand, TaskArgs, Suspicious, InitiatingProcessFileName, InitiatingProcessCommandLine
+| order by Suspicious desc, Timestamp desc
+
+#### ID: PER-003
+Title: schtasks.exe creating tasks with risky payloads, SYSTEM context or remote targets
+MITRE: T1053.005, T1021
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: schtasks /create where the /tr payload is suspicious, the task runs as SYSTEM, or the task is created on a remote host with /s.
+Tuning: Deployment tooling creates SYSTEM tasks; exclude known parents such as ccmexec or your RMM agent.
+----
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where FileName =~ "schtasks.exe" or ProcessVersionInfoOriginalFileName =~ "schtasks.exe"
+| where ProcessCommandLine matches regex @"(?i)/create"
+| extend RunsAsSystem = ProcessCommandLine matches regex @"(?i)/ru\s+\W?(system|nt authority)",
+         RemoteHost = extract(@"(?i)\s/s\s+(\S+)", 1, ProcessCommandLine),
+         Payload = extract(@"(?i)/tr\s+(.+?)(\s+/\w+|$)", 1, ProcessCommandLine)
+| extend SuspiciousPayload = Payload matches regex @"(?i)\\(AppData|Temp|Users\\Public|ProgramData)\\|powershell|mshta|wscript|cscript|rundll32|regsvr32|https?://|cmd(\.exe)?\W*\s*/c"
+| where SuspiciousPayload or RunsAsSystem or isnotempty(RemoteHost)
+| project Timestamp, DeviceName, AccountName, RemoteHost, RunsAsSystem, SuspiciousPayload, Payload, ProcessCommandLine, InitiatingProcessFileName
+| order by SuspiciousPayload desc, Timestamp desc
+
+#### ID: PER-004
+Title: Service ImagePath set to suspicious binaries or commands
+MITRE: T1543.003
+Platform: Defender XDR
+Tables: DeviceRegistryEvents
+Description: Service ImagePath registry writes pointing to user-writable folders, shells, LOLBins, loopback admin shares or encoded commands. Catches services created by PsExec-style tooling, Impacket and malware.
+Tuning: Driver and agent installers write ImagePath frequently; rare values across few devices are the priority.
+----
+let lookback = 7d;
+DeviceRegistryEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "RegistryValueSet"
+| where RegistryKey matches regex @"(?i)\\System\\(CurrentControlSet|ControlSet\d+)\\Services\\[^\\]+$"
+| where RegistryValueName =~ "ImagePath"
+| extend ServiceName = tostring(split(RegistryKey, @"\")[-1])
+| extend Suspicious = RegistryValueData matches regex @"(?i)\\(AppData|Temp|Users\\Public|ProgramData|Downloads|Windows\\Temp)\\|powershell|pwsh|cmd(\.exe)?\W*\s+/c|mshta|rundll32|regsvr32|\\\\127\.0\.0\.1|%COMSPEC%|-enc"
+| summarize Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 10), FirstSeen = min(Timestamp)
+    by ServiceName, RegistryValueData, InitiatingProcessFileName, Suspicious
+| order by Suspicious desc, Devices asc
+
+#### ID: PER-005
+Title: Services created or reconfigured from the command line
+MITRE: T1543.003
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: sc.exe create/config and PowerShell New-Service with the binPath and any remote target extracted. Useful for spotting persistence and remote service-based execution.
+Tuning: Installers commonly call sc config to set start types; focus on binPath values outside Program Files and System32.
+----
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where (FileName =~ "sc.exe" and ProcessCommandLine matches regex @"(?i)\s(create|config)\s")
+     or (FileName in~ ("powershell.exe","pwsh.exe") and ProcessCommandLine has "New-Service")
+| extend BinPath = extract(@"(?i)binpath=\s*(.+?)(\s+\w+=|$)", 1, ProcessCommandLine),
+         RemoteHost = extract(@"(?i)sc(\.exe)?\W*\s+(\\\\\S+)", 2, ProcessCommandLine)
+| project Timestamp, DeviceName, AccountName, RemoteHost, BinPath, ProcessCommandLine, InitiatingProcessFileName
+| order by Timestamp desc
+
+#### ID: PER-006
+Title: WMI event subscription persistence
+MITRE: T1546.003
+Platform: Defender XDR
+Tables: DeviceEvents, DeviceProcessEvents
+Description: WMI filter-to-consumer bindings, processes spawned by the WMI standard event consumer host (scrcons.exe), and command lines that build event filters or consumers.
+Tuning: Some monitoring and backup products register permanent WMI subscriptions; review the consumer details once and exclude.
+----
+let lookback = 30d;
+union
+(
+    DeviceEvents
+    | where Timestamp > ago(lookback)
+    | where ActionType == "WmiBindEventFilterToConsumer"
+    | project Timestamp, DeviceName, Signal = "WmiBindEventFilterToConsumer", Detail = tostring(AdditionalFields), Account = InitiatingProcessAccountName, InitiatingProcessFileName
+),
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where InitiatingProcessFileName =~ "scrcons.exe"
+    | project Timestamp, DeviceName, Signal = "ScrconsChild", Detail = ProcessCommandLine, Account = AccountName, InitiatingProcessFileName
+),
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where ProcessCommandLine matches regex @"(?i)__EventFilter|CommandLineEventConsumer|ActiveScriptEventConsumer|__FilterToConsumerBinding|Register-WmiEvent|Register-CimIndicationEvent"
+    | project Timestamp, DeviceName, Signal = "SubscriptionCommandLine", Detail = ProcessCommandLine, Account = AccountName, InitiatingProcessFileName
+)
+| order by Timestamp desc
+
+#### ID: PER-007
+Title: Files dropped into Startup folders
+MITRE: T1547.001
+Platform: Defender XDR
+Tables: DeviceFileEvents
+Description: Files created, renamed into or modified in per-user or all-users Startup folders, which execute at logon.
+Tuning: Some legitimate apps drop shortcuts here at install time; review the initiating process.
+----
+let lookback = 7d;
+DeviceFileEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("FileCreated","FileRenamed","FileModified")
+| where FolderPath matches regex @"(?i)\\Start Menu\\Programs\\Startup\\"
+| where FileName !~ "desktop.ini"
+| project Timestamp, DeviceName, ActionType, FileName, FolderPath, SHA256, InitiatingProcessAccountName, InitiatingProcessFileName, InitiatingProcessCommandLine
+| order by Timestamp desc
+
+#### ID: PER-008
+Title: Local accounts created or added to privileged local groups
+MITRE: T1136.001, T1098
+Platform: Defender XDR
+Tables: DeviceEvents, DeviceProcessEvents
+Description: Local user creation and additions to Administrators, Remote Desktop Users, Backup Operators or Remote Management Users, from both endpoint telemetry and net/PowerShell command lines.
+Tuning: LAPS and imaging processes create or modify local accounts; exclude their service accounts.
+----
+let lookback = 7d;
+union
+(
+    DeviceEvents
+    | where Timestamp > ago(lookback)
+    | where ActionType in ("UserAccountCreated","UserAccountAddedToLocalGroup")
+    | extend GroupName = tostring(parse_json(AdditionalFields).GroupName)
+    | where ActionType == "UserAccountCreated" or GroupName in~ ("Administrators","Remote Desktop Users","Backup Operators","Remote Management Users")
+    | project Timestamp, DeviceName, Signal = ActionType, TargetAccount = AccountName, TargetSid = AccountSid, GroupName,
+              Actor = InitiatingProcessAccountName, Process = InitiatingProcessFileName, CommandLine = InitiatingProcessCommandLine
+),
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where FileName in~ ("net.exe","net1.exe","powershell.exe","pwsh.exe")
+    | where ProcessCommandLine matches regex @"(?i)\suser\s+\S+\s+\S+.*\s/add|localgroup\s+\W?(administrators|remote desktop users|backup operators)\W?\s+\S+.*\s/add|New-LocalUser|Add-LocalGroupMember"
+    | project Timestamp, DeviceName, Signal = "CommandLine", TargetAccount = "", TargetSid = "", GroupName = "",
+              Actor = AccountName, Process = FileName, CommandLine = ProcessCommandLine
+)
+| order by Timestamp desc
+
+#### ID: PER-009
+Title: IFEO debugger, SilentProcessExit and accessibility feature hijacks
+MITRE: T1546.012, T1546.008
+Platform: Defender XDR
+Tables: DeviceRegistryEvents, DeviceFileEvents
+Description: Image File Execution Options Debugger/GlobalFlag values, SilentProcessExit monitor processes, and replacement of accessibility binaries (sethc, utilman, osk and others) that give a SYSTEM shell at the logon screen.
+Tuning: Developer debuggers and some EDR tools set IFEO values; verify the Debugger data path.
+----
+let lookback = 30d;
+let accessibility = dynamic(["sethc.exe","utilman.exe","osk.exe","narrator.exe","magnify.exe","displayswitch.exe","atbroker.exe"]);
+union
+(
+    DeviceRegistryEvents
+    | where Timestamp > ago(lookback)
+    | where ActionType == "RegistryValueSet"
+    | where (RegistryKey contains @"\Image File Execution Options\" and RegistryValueName in~ ("Debugger","GlobalFlag"))
+         or (RegistryKey contains @"\SilentProcessExit\" and RegistryValueName in~ ("MonitorProcess","ReportingMode"))
+    | extend TargetBinary = tostring(split(RegistryKey, @"\")[-1])
+    | project Timestamp, DeviceName, Signal = "Registry", TargetBinary, Detail = strcat(RegistryValueName, " = ", RegistryValueData),
+              IsAccessibility = TargetBinary in~ (accessibility), InitiatingProcessFileName, InitiatingProcessAccountName
+),
+(
+    DeviceFileEvents
+    | where Timestamp > ago(lookback)
+    | where ActionType in ("FileCreated","FileModified","FileRenamed")
+    | where FileName in~ (accessibility) and FolderPath matches regex @"(?i)^c:\\windows\\(system32|syswow64)\\"
+    | where InitiatingProcessFileName !in~ ("TiWorker.exe","TrustedInstaller.exe","svchost.exe")
+    | project Timestamp, DeviceName, Signal = "BinaryReplaced", TargetBinary = FileName, Detail = FolderPath,
+              IsAccessibility = true, InitiatingProcessFileName, InitiatingProcessAccountName
+)
+| order by IsAccessibility desc, Timestamp desc
+
+#### ID: PER-010
+Title: Sensitive autostart and boot registry locations
+MITRE: T1547.004, T1547.005, T1546.010, T1547.010, T1547.003, T1546.007
+Platform: Defender XDR
+Tables: DeviceRegistryEvents
+Description: Changes to Winlogon Userinit/Shell/Notify, AppInit_DLLs, LSA security and authentication packages, print monitors, time providers, Netsh helpers and Session Manager BootExecute. These are low-volume keys that are high value to attackers.
+Tuning: Expect a handful of hits from OS updates and security agents; anything else deserves a look.
+----
+let lookback = 30d;
+DeviceRegistryEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("RegistryValueSet","RegistryKeyCreated")
+| where (RegistryKey matches regex @"(?i)\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon$" and RegistryValueName in~ ("Userinit","Shell","Notify","Taskman","AppSetup"))
+     or (RegistryKey matches regex @"(?i)\\Microsoft\\Windows NT\\CurrentVersion\\Windows$" and RegistryValueName in~ ("AppInit_DLLs","LoadAppInit_DLLs","Load","Run"))
+     or (RegistryKey matches regex @"(?i)\\Control\\Lsa(\\OSConfig)?$" and RegistryValueName in~ ("Security Packages","Authentication Packages","Notification Packages"))
+     or (RegistryKey matches regex @"(?i)\\Control\\Print\\Monitors\\[^\\]+$" and RegistryValueName =~ "Driver")
+     or (RegistryKey matches regex @"(?i)\\Services\\W32Time\\TimeProviders\\[^\\]+$" and RegistryValueName =~ "DllName")
+     or RegistryKey matches regex @"(?i)\\Software\\(Wow6432Node\\)?Microsoft\\NetSh$"
+     or (RegistryKey matches regex @"(?i)\\Control\\Session Manager$" and RegistryValueName in~ ("BootExecute","SetupExecute"))
+| project Timestamp, DeviceName, ActionType, RegistryKey, RegistryValueName, RegistryValueData, PreviousRegistryValueData, InitiatingProcessFileName, InitiatingProcessAccountName
+| order by Timestamp desc
+
+#### ID: PER-011
+Title: Office startup folders, templates and Office test key
+MITRE: T1137.001, T1137.002, T1137.006
+Platform: Defender XDR
+Tables: DeviceFileEvents, DeviceRegistryEvents
+Description: Files written to Word/Excel STARTUP and XLSTART, Normal.dotm, the AddIns folder or the Outlook VBA project by non-Office processes, plus creation of the Office test Perf key that loads a DLL whenever Office starts.
+Tuning: Approved add-in deployments will write to AddIns; exclude your deployment tool.
+----
+let lookback = 30d;
+union
+(
+    DeviceFileEvents
+    | where Timestamp > ago(lookback)
+    | where ActionType in ("FileCreated","FileModified","FileRenamed")
+    | where FolderPath matches regex @"(?i)\\Microsoft\\(Word|Excel)\\(STARTUP|XLSTART)\\|\\Microsoft\\Templates\\Normal\.dotm$|\\Microsoft\\AddIns\\|\\Microsoft\\Outlook\\VbaProject\.OTM$"
+    | where InitiatingProcessFileName !in~ ("winword.exe","excel.exe","powerpnt.exe","outlook.exe")
+    | project Timestamp, DeviceName, Signal = "File", Detail = FolderPath, InitiatingProcessFileName, InitiatingProcessAccountName
+),
+(
+    DeviceRegistryEvents
+    | where Timestamp > ago(lookback)
+    | where RegistryKey contains @"\Office test\Special\Perf"
+    | project Timestamp, DeviceName, Signal = "OfficeTestKey", Detail = strcat(RegistryKey, " = ", RegistryValueData), InitiatingProcessFileName, InitiatingProcessAccountName
+)
+| order by Timestamp desc
+
+#### ID: PER-012
+Title: COM hijacking in the user hive
+MITRE: T1546.015
+Platform: Defender XDR
+Tables: DeviceRegistryEvents
+Description: InprocServer32, LocalServer32, TreatAs or ScriptletURL values written under HKCU CLSID keys, which override machine-wide COM registrations without admin rights.
+Tuning: OneDrive, Teams and other per-user apps register COM objects in HKCU; exclude their install paths in RegistryValueData.
+----
+let lookback = 7d;
+DeviceRegistryEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("RegistryValueSet","RegistryKeyCreated")
+| where RegistryKey startswith "HKEY_CURRENT_USER"
+| where RegistryKey matches regex @"(?i)\\Software\\Classes\\CLSID\\\{[0-9A-F-]+\}\\(InprocServer32|LocalServer32|TreatAs|ScriptletURL)"
+| where RegistryValueData !contains @"\Microsoft\OneDrive\" and RegistryValueData !contains @"\Microsoft\Teams\"
+| summarize Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 10), FirstSeen = min(Timestamp)
+    by RegistryKey, RegistryValueData, InitiatingProcessFileName
+| order by Devices asc
+
+#### ID: PER-013
+Title: BITS job persistence and abuse
+MITRE: T1197
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: BITSAdmin job creation with notify commands, PowerShell BITS cmdlets, and processes spawned by the BITS service (which happens when a job notify command line fires).
+Tuning: Windows Update and some software updaters use BITS but rarely through bitsadmin.exe or SetNotifyCmdLine.
+----
+let lookback = 7d;
+union
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where (FileName =~ "bitsadmin.exe" and ProcessCommandLine matches regex @"(?i)/SetNotifyCmdLine|/addfile|/create|/resume|/transfer")
+         or (FileName in~ ("powershell.exe","pwsh.exe") and ProcessCommandLine has_any ("Start-BitsTransfer","Set-BitsTransfer"))
+    | project Timestamp, DeviceName, Signal = "BitsCommand", AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+),
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where InitiatingProcessFileName =~ "svchost.exe" and InitiatingProcessCommandLine matches regex @"(?i)-s\s+BITS"
+    | project Timestamp, DeviceName, Signal = "BitsServiceChild", AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+)
+| order by Timestamp desc
+
+#### ID: PER-014
+Title: Web shell files written to web roots
+MITRE: T1505.003
+Platform: Defender XDR
+Tables: DeviceFileEvents
+Description: ASPX, ASHX, ASMX, ASP, JSP, PHP and CFM files created or modified in IIS, Exchange, Tomcat and Apache web directories. Writes by the web server process itself are the strongest signal.
+Tuning: Application deployments write these files in bulk; exclude your deployment service account or tool.
+----
+let lookback = 30d;
+DeviceFileEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("FileCreated","FileModified","FileRenamed")
+| where FileName matches regex @"(?i)\.(aspx|ashx|asmx|asp|jsp|jspx|php|cfm)$"
+| where FolderPath matches regex @"(?i)\\inetpub\\|\\wwwroot\\|\\Exchange Server\\.*\\(FrontEnd|ClientAccess)\\|\\webapps\\|\\htdocs\\"
+| extend WriterIsWebServer = InitiatingProcessFileName in~ ("w3wp.exe","httpd.exe","php-cgi.exe","java.exe","tomcat9.exe","nginx.exe","UMWorkerProcess.exe")
+| project Timestamp, DeviceName, ActionType, FileName, FolderPath, SHA256, WriterIsWebServer, InitiatingProcessFileName, InitiatingProcessAccountName
+| order by WriterIsWebServer desc, Timestamp desc

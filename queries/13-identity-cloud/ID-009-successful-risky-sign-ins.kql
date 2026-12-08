@@ -1,0 +1,22 @@
+// ========================================================================================
+// ID:          ID-009
+// Title:       Successful risky sign-ins
+// Tactic:      Identity and Cloud (Entra ID / M365)
+// MITRE:       T1078.004
+// Platform:    Sentinel
+// Tables:      SigninLogs
+// Description: Sign-ins that succeeded despite medium or high sign-in or aggregated risk,
+//              with risk detections, location, CA status and authentication requirement.
+// Tuning:      Requires Entra ID P2 for risk data. Hits with single-factor authentication
+//              are the most urgent.
+// Reference:   https://attack.mitre.org/techniques/T1078/004/
+// ========================================================================================
+
+let lookback = 7d;
+SigninLogs
+| where TimeGenerated > ago(lookback)
+| where ResultType == "0"
+| where RiskLevelDuringSignIn in ("medium","high") or RiskLevelAggregated in ("medium","high")
+| project TimeGenerated, UserPrincipalName, RiskLevelDuringSignIn, RiskLevelAggregated, RiskState, RiskEventTypes_V2, IPAddress,
+          Country = tostring(LocationDetails.countryOrRegion), AppDisplayName, ClientAppUsed, ConditionalAccessStatus, AuthenticationRequirement, UserAgent
+| order by TimeGenerated desc

@@ -1,0 +1,27 @@
+// ========================================================================================
+// ID:          DEF-005
+// Title:       System process names running from the wrong location or misspelled
+// Tactic:      Defense Evasion
+// MITRE:       T1036.005
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: svchost, lsass, csrss, services, winlogon, explorer and other core process
+//              names executing outside System32/SysWOW64 (or C:\Windows for explorer), plus
+//              common typosquats such as scvhost and lsasss.
+// Tuning:      Very low noise. Some backup and imaging tools stage copies of system
+//              binaries; verify the hash.
+// Reference:   https://attack.mitre.org/techniques/T1036/005/
+// ========================================================================================
+
+let lookback = 7d;
+let sysProcs = dynamic(["svchost.exe","lsass.exe","csrss.exe","smss.exe","wininit.exe","winlogon.exe","services.exe","spoolsv.exe","taskhostw.exe","dllhost.exe","conhost.exe","lsm.exe","rundll32.exe","searchindexer.exe","runtimebroker.exe","sihost.exe","ctfmon.exe","explorer.exe"]);
+let typos = dynamic(["scvhost.exe","svchosts.exe","svch0st.exe","svhost.exe","lsasss.exe","lssas.exe","isass.exe","lsas.exe","csrsss.exe","crss.exe","winlogin.exe","expl0rer.exe","explorer32.exe","explore.exe","rundl32.exe","rundll.exe","taskhost32.exe","spoolsvc.exe","dIlHost.exe"]);
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where (FileName in~ (sysProcs)
+          and not(FolderPath matches regex @"(?i)^c:\\windows\\(system32|syswow64|winsxs|servicing)\\")
+          and not(FileName =~ "explorer.exe" and FolderPath =~ @"C:\Windows\explorer.exe"))
+     or FileName in~ (typos)
+| summarize Executions = count(), Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 10), SampleCmd = take_any(ProcessCommandLine), Parents = make_set(InitiatingProcessFileName, 5)
+    by FileName, FolderPath, SHA1
+| order by Devices asc

@@ -1,0 +1,27 @@
+// ========================================================================================
+// ID:          IA-006
+// Title:       Internet-facing management ports accepting connections
+// Tactic:      Initial Access
+// MITRE:       T1133, T1190
+// Platform:    Defender XDR
+// Tables:      DeviceNetworkEvents
+// Description: Endpoints that accepted inbound connections from public IP addresses on
+//              remote administration ports such as RDP, SMB, SSH, WinRM and VNC. These are
+//              exposed attack surface and frequent brute-force targets.
+// Tuning:      Expected for approved jump hosts and DMZ servers; document and exclude those
+//              devices.
+// Reference:   https://attack.mitre.org/techniques/T1133/
+// Reference:   https://attack.mitre.org/techniques/T1190/
+// ========================================================================================
+
+let lookback = 7d;
+let mgmtPorts = dynamic([22, 23, 135, 139, 445, 3389, 5900, 5985, 5986]);
+DeviceNetworkEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "InboundConnectionAccepted"
+| where RemoteIPType == "Public"
+| where LocalPort in (mgmtPorts)
+| summarize Connections = count(), SourceIPs = dcount(RemoteIP), SampleIPs = make_set(RemoteIP, 25),
+            FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    by DeviceName, LocalPort, InitiatingProcessFileName
+| order by SourceIPs desc

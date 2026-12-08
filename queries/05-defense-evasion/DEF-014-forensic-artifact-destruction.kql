@@ -1,0 +1,22 @@
+// ========================================================================================
+// ID:          DEF-014
+// Title:       Forensic artifact destruction
+// Tactic:      Defense Evasion
+// MITRE:       T1070, T1070.003
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: USN journal deletion, PowerShell history clearing or disabling, Prefetch
+//              deletion, and deletion of RDP, RecentDocs, UserAssist, ShellBags and BAM
+//              registry artifacts.
+// Tuning:      Privacy cleaners like CCleaner trigger some of these; still worth confirming
+//              on servers.
+// Reference:   https://attack.mitre.org/techniques/T1070/
+// Reference:   https://attack.mitre.org/techniques/T1070/003/
+// ========================================================================================
+
+let lookback = 30d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where ProcessCommandLine matches regex @"(?i)fsutil(\.exe)?\W*\s+usn\s+deletejournal|ConsoleHost_history\.txt|Clear-History|Set-PSReadlineOption.+HistorySaveStyle\s+SaveNothing|\\Windows\\Prefetch\\|reg(\.exe)?\W*\s+delete\s+.*(Terminal Server Client|RecentDocs|UserAssist|Shell\\BagMRU|Shell\\Bags|bam\\State)"
+| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+| order by Timestamp desc

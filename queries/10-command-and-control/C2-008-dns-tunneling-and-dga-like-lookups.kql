@@ -1,0 +1,31 @@
+// ========================================================================================
+// ID:          C2-008
+// Title:       DNS tunneling and DGA-like lookups
+// Tactic:      Command and Control
+// MITRE:       T1071.004, T1568.002
+// Platform:    Defender XDR
+// Tables:      DeviceEvents
+// Description: Parent domains receiving 20 or more unique long or high-entropy-looking
+//              subdomain queries (very long queries, long first labels, or 32+ character
+//              alphanumeric labels), as produced by DNS tunnels and some C2.
+// Tuning:      AV cloud lookups, CDNs and telemetry services use long hashed subdomains;
+//              allowlist them. In Sentinel you can run the same logic on DnsEvents or
+//              ASimDnsActivityLogs.
+// Reference:   https://attack.mitre.org/techniques/T1071/004/
+// Reference:   https://attack.mitre.org/techniques/T1568/002/
+// ========================================================================================
+
+let lookback = 1d;
+DeviceEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "DnsQueryResponse"
+| extend Query = tolower(tostring(parse_json(AdditionalFields).DnsQueryString))
+| where isnotempty(Query)
+| extend Labels = split(Query, ".")
+| extend FirstLabel = tostring(Labels[0]), QueryLen = strlen(Query),
+         ParentDomain = strcat(tostring(Labels[-2]), ".", tostring(Labels[-1]))
+| where QueryLen >= 60 or strlen(FirstLabel) >= 40 or FirstLabel matches regex @"^[a-z0-9]{32,}$"
+| summarize Queries = count(), UniqueQueries = dcount(Query), Sample = make_set(Query, 10), Devices = dcount(DeviceId)
+    by ParentDomain, InitiatingProcessFileName
+| where UniqueQueries >= 20
+| order by UniqueQueries desc

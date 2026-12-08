@@ -1,0 +1,324 @@
+#### ID: ID-001
+Title: MFA fatigue (push bombing)
+MITRE: T1621
+Platform: Sentinel
+Tables: SigninLogs
+Description: Users with three or more MFA failures in an hour (result 500121), how many were explicit denials, and whether a successful sign-in followed. A success after a string of denials usually means the user gave in.
+Tuning: Number matching blunts this attack, but repeated prompts still indicate the password is known to an attacker.
+----
+let lookback = 1d;
+SigninLogs
+| where TimeGenerated > ago(lookback)
+| where ResultType in ("500121","50074","50076","0")
+| summarize MfaFailures = countif(ResultType == "500121"), Denied = countif(ResultType == "500121" and AuthenticationDetails has "denied"),
+            Successes = countif(ResultType == "0"), IPs = make_set(IPAddress, 10), Countries = make_set(tostring(LocationDetails.countryOrRegion), 10),
+            FirstFail = minif(TimeGenerated, ResultType == "500121"), LastSuccess = maxif(TimeGenerated, ResultType == "0")
+    by UserPrincipalName, bin(TimeGenerated, 1h)
+| where MfaFailures >= 3
+| extend SucceededAfterFailures = isnotnull(LastSuccess) and LastSuccess > FirstFail
+| order by SucceededAfterFailures desc, MfaFailures desc
+
+#### ID: ID-002
+Title: Successful sign-ins from a country new to the user
+MITRE: T1078.004
+Platform: Sentinel
+Tables: SigninLogs
+Description: Successful sign-ins in the last day from a country the user has not signed in from in the previous 30 days.
+Tuning: Travelers trigger this; combine with device compliance or MFA method to prioritize.
+----
+let lookback = 1d;
+let baseline = 30d;
+let known = SigninLogs
+    | where TimeGenerated between (ago(baseline) .. ago(lookback))
+    | where ResultType == "0"
+    | extend Country = tostring(LocationDetails.countryOrRegion)
+    | summarize KnownCountries = make_set(Country) by UserPrincipalName;
+SigninLogs
+| where TimeGenerated > ago(lookback)
+| where ResultType == "0"
+| extend Country = tostring(LocationDetails.countryOrRegion), City = tostring(LocationDetails.city)
+| join kind=inner known on UserPrincipalName
+| where not(set_has_element(KnownCountries, Country))
+| summarize SignIns = count(), IPs = make_set(IPAddress, 10), Apps = make_set(AppDisplayName, 10), Cities = make_set(City, 5), FirstSeen = min(TimeGenerated)
+    by UserPrincipalName, Country, Known = tostring(KnownCountries)
+| order by FirstSeen desc
+
+#### ID: ID-003
+Title: Legacy authentication sign-ins
+MITRE: T1078.004, T1110
+Platform: Sentinel
+Tables: SigninLogs
+Description: Sign-in attempts using protocols that cannot enforce MFA (IMAP, POP, SMTP AUTH, ActiveSync, EWS basic, other clients), with success counts. Successful legacy auth is a common gap exploited by password spraying.
+Tuning: Block legacy auth with Conditional Access and use this hunt to find the remaining stragglers.
+----
+let lookback = 7d;
+SigninLogs
+| where TimeGenerated > ago(lookback)
+| where ClientAppUsed in ("Exchange ActiveSync","IMAP4","POP3","Authenticated SMTP","Other clients","Exchange Web Services","AutoDiscover","MAPI Over HTTP","Offline Address Book","Outlook Anywhere (RPC over HTTP)","Exchange Online PowerShell","Reporting Web Services","Universal Outlook")
+| summarize Attempts = count(), Successes = countif(ResultType == "0"), IPs = make_set(IPAddress, 10), UserAgents = make_set(UserAgent, 5)
+    by UserPrincipalName, ClientAppUsed
+| order by Successes desc, Attempts desc
+
+#### ID: ID-004
+Title: Device code flow sign-ins
+MITRE: T1528, T1566.002
+Platform: Sentinel
+Tables: SigninLogs
+Description: Interactive sign-ins completed through the OAuth device code flow. Device code phishing tricks users into authorizing an attacker session; legitimate use is mostly limited to CLIs and shared devices.
+Tuning: Consider blocking device code flow with Conditional Access. Also check AADNonInteractiveUserSignInLogs for token refreshes after a hit.
+----
+let lookback = 30d;
+SigninLogs
+| where TimeGenerated > ago(lookback)
+| where AuthenticationProtocol =~ "deviceCode"
+| extend Country = tostring(LocationDetails.countryOrRegion), DeviceOS = tostring(DeviceDetail.operatingSystem), Compliant = tostring(DeviceDetail.isCompliant)
+| project TimeGenerated, UserPrincipalName, ResultType, AppDisplayName, ResourceDisplayName, IPAddress, Country, UserAgent, DeviceOS, Compliant, RiskLevelDuringSignIn
+| order by TimeGenerated desc
+
+#### ID: ID-005
+Title: Directory role assignments (privileged roles first)
+MITRE: T1098.003
+Platform: Sentinel
+Tables: AuditLogs
+Description: Active, eligible and PIM-activated Entra ID role assignments with actor, target and role name, flagged when the role is high privilege.
+Tuning: Expected for PIM activations by approved admins; unexpected actors or direct (non-PIM) Global Admin grants are critical.
+----
+let lookback = 30d;
+let privRoles = dynamic(["Global Administrator","Privileged Role Administrator","Privileged Authentication Administrator","Security Administrator","Exchange Administrator","SharePoint Administrator","User Administrator","Application Administrator","Cloud Application Administrator","Hybrid Identity Administrator","Authentication Administrator","Conditional Access Administrator","Intune Administrator","Helpdesk Administrator","Partner Tier2 Support","Directory Synchronization Accounts","Global Reader"]);
+AuditLogs
+| where TimeGenerated > ago(lookback)
+| where OperationName in ("Add member to role","Add eligible member to role","Add member to role completed (PIM activation)","Add scoped member to role")
+| extend Props = TargetResources[0].modifiedProperties
+| mv-apply Prop = Props on (
+    where tostring(Prop.displayName) == "Role.DisplayName"
+    | extend RoleName = trim(@'"', tostring(Prop.newValue))
+    )
+| extend Actor = coalesce(tostring(InitiatedBy.user.userPrincipalName), tostring(InitiatedBy.app.displayName)),
+         TargetUser = coalesce(tostring(TargetResources[0].userPrincipalName), tostring(TargetResources[0].displayName))
+| extend IsPrivileged = RoleName in~ (privRoles)
+| project TimeGenerated, OperationName, Result, Actor, TargetUser, RoleName, IsPrivileged
+| order by IsPrivileged desc, TimeGenerated desc
+
+#### ID: ID-006
+Title: Conditional Access and named location changes
+MITRE: T1556.009, T1562
+Platform: Sentinel
+Tables: AuditLogs
+Description: Creation, modification and deletion of Conditional Access policies and named locations, with the new policy value. Attackers weaken or exclude themselves from CA to keep access.
+Tuning: Should align with change management; disabled or deleted policies deserve immediate review.
+----
+let lookback = 30d;
+AuditLogs
+| where TimeGenerated > ago(lookback)
+| where OperationName has "conditional access policy" or OperationName has "named location"
+| extend Actor = coalesce(tostring(InitiatedBy.user.userPrincipalName), tostring(InitiatedBy.app.displayName)),
+         PolicyName = tostring(TargetResources[0].displayName),
+         NewValue = tostring(TargetResources[0].modifiedProperties[0].newValue)
+| project TimeGenerated, OperationName, Result, Actor, PolicyName, NewValue
+| order by TimeGenerated desc
+
+#### ID: ID-007
+Title: OAuth consent grants with high-risk permissions
+MITRE: T1528, T1098.003
+Platform: Sentinel
+Tables: AuditLogs
+Description: User and admin consents, delegated grants and app role assignments, with any high-risk scopes (mail, files, directory write, app role management, full_access_as_app) extracted. Illicit consent grants give attackers persistent API access without a password.
+Tuning: Admin consent to well-known Microsoft or vendor apps is normal; unknown publishers with mail or file scopes are the target.
+----
+let lookback = 30d;
+let riskyScopes = dynamic(["Mail.Read","Mail.ReadWrite","Mail.Send","MailboxSettings.ReadWrite","Files.Read.All","Files.ReadWrite.All","Sites.Read.All","Sites.ReadWrite.All","Directory.ReadWrite.All","Directory.Read.All","User.ReadWrite.All","Application.ReadWrite.All","AppRoleAssignment.ReadWrite.All","RoleManagement.ReadWrite.Directory","full_access_as_app","EWS.AccessAsUser.All","Contacts.Read","Notes.Read.All","Chat.Read","offline_access"]);
+AuditLogs
+| where TimeGenerated > ago(lookback)
+| where OperationName in ("Consent to application","Add delegated permission grant","Add app role assignment to service principal")
+| extend Actor = coalesce(tostring(InitiatedBy.user.userPrincipalName), tostring(InitiatedBy.app.displayName)),
+         AppName = tostring(TargetResources[0].displayName), AppId = tostring(TargetResources[0].id),
+         Props = tostring(TargetResources[0].modifiedProperties)
+| extend AdminConsent = extract(@"IsAdminConsent[^}]*?(True|False)", 1, Props)
+| extend MatchedScopes = set_intersect(riskyScopes, extract_all(@"([A-Za-z]+\.[A-Za-z.]+|full_access_as_app|offline_access)", Props))
+| extend ScopeHits = array_length(MatchedScopes)
+| project TimeGenerated, OperationName, Result, Actor, AppName, AppId, AdminConsent, ScopeHits, MatchedScopes, Props
+| order by ScopeHits desc, TimeGenerated desc
+
+#### ID: ID-008
+Title: Credentials added to applications and service principals
+MITRE: T1098.001
+Platform: Sentinel
+Tables: AuditLogs
+Description: New client secrets or certificates added to app registrations or service principals. A key persistence technique after tenant compromise, used heavily in nation-state intrusions.
+Tuning: Certificate rotation by app owners is routine; new credentials on highly privileged apps by unexpected actors are not.
+----
+let lookback = 30d;
+AuditLogs
+| where TimeGenerated > ago(lookback)
+| where OperationName has "Certificates and secrets management" or OperationName == "Add service principal credentials"
+     or (OperationName == "Update application" and tostring(TargetResources) has "KeyDescription")
+| extend Actor = coalesce(tostring(InitiatedBy.user.userPrincipalName), tostring(InitiatedBy.app.displayName)),
+         ActorIP = tostring(InitiatedBy.user.ipAddress),
+         AppName = tostring(TargetResources[0].displayName), AppObjectId = tostring(TargetResources[0].id)
+| project TimeGenerated, OperationName, Result, Actor, ActorIP, AppName, AppObjectId
+| order by TimeGenerated desc
+
+#### ID: ID-009
+Title: Successful risky sign-ins
+MITRE: T1078.004
+Platform: Sentinel
+Tables: SigninLogs
+Description: Sign-ins that succeeded despite medium or high sign-in or aggregated risk, with risk detections, location, CA status and authentication requirement.
+Tuning: Requires Entra ID P2 for risk data. Hits with single-factor authentication are the most urgent.
+----
+let lookback = 7d;
+SigninLogs
+| where TimeGenerated > ago(lookback)
+| where ResultType == "0"
+| where RiskLevelDuringSignIn in ("medium","high") or RiskLevelAggregated in ("medium","high")
+| project TimeGenerated, UserPrincipalName, RiskLevelDuringSignIn, RiskLevelAggregated, RiskState, RiskEventTypes_V2, IPAddress,
+          Country = tostring(LocationDetails.countryOrRegion), AppDisplayName, ClientAppUsed, ConditionalAccessStatus, AuthenticationRequirement, UserAgent
+| order by TimeGenerated desc
+
+#### ID: ID-010
+Title: MFA method registrations, highlighting users with risky sign-ins
+MITRE: T1098.005, T1556.006
+Platform: Sentinel
+Tables: AuditLogs, SigninLogs
+Description: Security info registrations and changes, joined to any medium or high risk sign-ins for the same user. Attackers register their own authenticator right after phishing a session.
+Tuning: Onboarding waves create many registrations; the join surfaces the ones that matter.
+----
+let lookback = 7d;
+AuditLogs
+| where TimeGenerated > ago(lookback)
+| where OperationName in ("User registered security info","User changed default security info","Admin registered security info","User registered all required security info")
+| extend Actor = coalesce(tostring(InitiatedBy.user.userPrincipalName), tostring(InitiatedBy.app.displayName)),
+         TargetUser = tostring(TargetResources[0].userPrincipalName),
+         ActorIP = tostring(InitiatedBy.user.ipAddress)
+| join kind=leftouter (
+    SigninLogs
+    | where TimeGenerated > ago(lookback)
+    | where RiskLevelDuringSignIn in ("medium","high")
+    | summarize RiskySignIns = count(), RiskyIPs = make_set(IPAddress, 10) by TargetUser = UserPrincipalName
+    ) on TargetUser
+| project TimeGenerated, OperationName, Actor, TargetUser, ActorIP, ResultReason, RiskySignIns, RiskyIPs
+| order by RiskySignIns desc, TimeGenerated desc
+
+#### ID: ID-011
+Title: Impossible travel between successful sign-ins
+MITRE: T1078.004
+Platform: Sentinel
+Tables: SigninLogs
+Description: Consecutive successful sign-ins for the same user from different countries where the implied travel speed exceeds 900 km/h or the gap is under two hours.
+Tuning: VPNs and mobile carriers with distant egress points cause false positives; exclude corporate VPN IPs.
+----
+let lookback = 1d;
+let windowHrs = 2.0;
+SigninLogs
+| where TimeGenerated > ago(lookback)
+| where ResultType == "0"
+| extend Country = tostring(LocationDetails.countryOrRegion),
+         Lat = todouble(LocationDetails.geoCoordinates.latitude), Lon = todouble(LocationDetails.geoCoordinates.longitude)
+| where isnotempty(Country)
+| project TimeGenerated, UserPrincipalName, IPAddress, Country, Lat, Lon, AppDisplayName
+| sort by UserPrincipalName asc, TimeGenerated asc
+| extend PrevUser = prev(UserPrincipalName), PrevTime = prev(TimeGenerated), PrevCountry = prev(Country), PrevIP = prev(IPAddress), PrevLat = prev(Lat), PrevLon = prev(Lon)
+| where UserPrincipalName == PrevUser and Country != PrevCountry
+| extend Hours = datetime_diff("minute", TimeGenerated, PrevTime) / 60.0
+| extend KM = round(geo_distance_2points(Lon, Lat, PrevLon, PrevLat) / 1000.0, 0)
+| extend SpeedKmh = iff(Hours > 0, round(KM / Hours, 0), real(null))
+| where Hours <= windowHrs or SpeedKmh > 900
+| project UserPrincipalName, PrevTime, PrevCountry, PrevIP, TimeGenerated, Country, IPAddress, Hours, KM, SpeedKmh, AppDisplayName
+| order by SpeedKmh desc
+
+#### ID: ID-012
+Title: Suspicious inbox rules (deletion, hiding and keyword filters)
+MITRE: T1564.008
+Platform: Defender XDR
+Tables: CloudAppEvents
+Description: Inbox rules that delete messages, move them to RSS, Conversation History, Archive or other low-visibility folders, mark them read, or filter on finance and security keywords. Attackers use these to hide replies and alerts during BEC.
+Tuning: Some users create aggressive cleanup rules; keyword rules on invoice, payment or security terms are the strongest signal.
+----
+let lookback = 30d;
+CloudAppEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("New-InboxRule","Set-InboxRule","UpdateInboxRules")
+| extend Params = tostring(parse_json(RawEventData).Parameters)
+| where Params matches regex @"(?i)DeleteMessage|MoveToFolder.*(RSS|Conversation History|Archive|Junk|Deleted Items|Notes)|MarkAsRead|SubjectOrBodyContainsWords.*(invoice|payment|wire|bank|password|security|phish|hack|compromise|remittance|helpdesk)|FromAddressContainsWords"
+| project Timestamp, AccountDisplayName, ActionType, IPAddress, CountryCode, Params
+| order by Timestamp desc
+
+#### ID: ID-013
+Title: Guest invitations and external users added
+MITRE: T1136.003, T1098
+Platform: Sentinel
+Tables: AuditLogs
+Description: External user invitations, redemptions and #EXT# accounts added to the tenant or to groups, with the inviting actor.
+Tuning: Collaboration-heavy orgs will see many; look for guests added to privileged or sensitive groups.
+----
+let lookback = 30d;
+AuditLogs
+| where TimeGenerated > ago(lookback)
+| where OperationName in ("Invite external user","Redeem external user invite","Add user","Add member to group")
+| extend TargetUpn = tostring(TargetResources[0].userPrincipalName),
+         GroupName = tostring(TargetResources[1].displayName),
+         Actor = coalesce(tostring(InitiatedBy.user.userPrincipalName), tostring(InitiatedBy.app.displayName))
+| where TargetUpn contains "#EXT#" or OperationName in ("Invite external user","Redeem external user invite")
+| project TimeGenerated, OperationName, Result, Actor, TargetUpn, GroupName
+| order by TimeGenerated desc
+
+#### ID: ID-014
+Title: Domain federation and authentication changes
+MITRE: T1484.002
+Platform: Sentinel
+Tables: AuditLogs
+Description: Changes to domain federation settings, domain authentication type, new or verified domains and partner relationships. Adding a federated domain is a known path to forging tokens for any user (Golden SAML-style).
+Tuning: These are rare and should always map to a project or change ticket.
+----
+let lookback = 90d;
+AuditLogs
+| where TimeGenerated > ago(lookback)
+| where OperationName in ("Set federation settings on domain","Set domain authentication","Add unverified domain","Verify domain","Add verified domain","Update domain","Add partner to company","Remove partner from company")
+| extend Actor = coalesce(tostring(InitiatedBy.user.userPrincipalName), tostring(InitiatedBy.app.displayName)),
+         Target = tostring(TargetResources[0].displayName),
+         Changes = tostring(TargetResources[0].modifiedProperties)
+| project TimeGenerated, OperationName, Result, Actor, Target, Changes
+| order by TimeGenerated desc
+
+#### ID: ID-015
+Title: Break-glass account activity
+MITRE: T1078.004
+Platform: Sentinel
+Tables: SigninLogs, AuditLogs
+Description: Any sign-in by, or directory change targeting, an emergency access account. These accounts should almost never be used.
+Tuning: Replace breakGlass with your emergency access UPNs. Consider turning this into an analytics rule.
+----
+let lookback = 30d;
+let breakGlass = dynamic(["breakglass1@contoso.onmicrosoft.com","breakglass2@contoso.onmicrosoft.com"]);
+union
+(
+    SigninLogs
+    | where TimeGenerated > ago(lookback)
+    | where UserPrincipalName in~ (breakGlass)
+    | project TimeGenerated, Signal = "SignIn", Account = UserPrincipalName, Detail = strcat(ResultType, " ", AppDisplayName, " from ", IPAddress)
+),
+(
+    AuditLogs
+    | where TimeGenerated > ago(lookback)
+    | extend TargetUpn = tostring(TargetResources[0].userPrincipalName), ActorUpn = tostring(InitiatedBy.user.userPrincipalName)
+    | where TargetUpn in~ (breakGlass) or ActorUpn in~ (breakGlass)
+    | project TimeGenerated, Signal = "Audit", Account = coalesce(TargetUpn, ActorUpn), Detail = strcat(OperationName, " by ", ActorUpn)
+)
+| order by TimeGenerated desc
+
+#### ID: ID-016
+Title: Cloud recon tooling and scripted clients signing in
+MITRE: T1087.004, T1069.003, T1526
+Platform: Sentinel
+Tables: SigninLogs
+Description: Sign-ins whose user agent matches AzureHound, ROADtools, AADInternals, TokenTactics, GraphRunner or generic scripting libraries, or that use Azure CLI, Azure AD PowerShell or Graph command-line apps.
+Tuning: Admins and DevOps use CLI tools daily; focus on non-admin users and unfamiliar IPs.
+----
+let lookback = 7d;
+SigninLogs
+| where TimeGenerated > ago(lookback)
+| where UserAgent matches regex @"(?i)azurehound|roadtools|roadrecon|AADInternals|MSAL\.PS|TokenTactics|GraphRunner|python-requests|python/|aiohttp|go-http-client|curl/|axios|okhttp|node-fetch|fasthttp"
+     or AppDisplayName in ("Microsoft Azure CLI","Azure Active Directory PowerShell","Microsoft Azure PowerShell","Microsoft Graph Command Line Tools","Graph Explorer")
+| summarize Attempts = count(), Successes = countif(ResultType == "0"), Apps = make_set(AppDisplayName, 10), UserAgents = make_set(UserAgent, 10), IPs = make_set(IPAddress, 10)
+    by UserPrincipalName
+| order by Successes desc

@@ -1,0 +1,24 @@
+// ========================================================================================
+// ID:          LAT-004
+// Title:       Accounts using RDP across many hosts
+// Tactic:      Lateral Movement
+// MITRE:       T1021.001
+// Platform:    Defender XDR
+// Tables:      DeviceLogonEvents
+// Description: Accounts with successful RemoteInteractive logons on three or more devices
+//              in the window, with source IPs. Useful for spotting RDP hopping by
+//              compromised accounts.
+// Tuning:      Server admins and helpdesk staff are expected; compare against their usual
+//              host set.
+// Reference:   https://attack.mitre.org/techniques/T1021/001/
+// ========================================================================================
+
+let lookback = 7d;
+DeviceLogonEvents
+| where Timestamp > ago(lookback)
+| where LogonType == "RemoteInteractive" and ActionType == "LogonSuccess"
+| summarize Devices = dcount(DeviceName), DeviceSample = make_set(DeviceName, 25), SourceIPs = make_set(RemoteIP, 25),
+            FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    by AccountDomain, AccountName
+| where Devices >= 3
+| order by Devices desc

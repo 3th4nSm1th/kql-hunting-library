@@ -1,0 +1,31 @@
+// ========================================================================================
+// ID:          LAT-010
+// Title:       RDP enablement and session hijacking
+// Tactic:      Lateral Movement
+// MITRE:       T1021.001, T1563.002
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents, DeviceRegistryEvents
+// Description: tscon session hijacking, Restricted Admin RDP, SharpRDP, firewall changes
+//              opening RDP, and registry writes setting fDenyTSConnections to 0 to turn RDP
+//              on.
+// Tuning:      Enabling RDP through GPO will show as svchost or gpsvc writes; command-line
+//              enablement on workstations is more suspicious.
+// Reference:   https://attack.mitre.org/techniques/T1021/001/
+// Reference:   https://attack.mitre.org/techniques/T1563/002/
+// ========================================================================================
+
+let lookback = 30d;
+union
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where ProcessCommandLine matches regex @"(?i)tscon(\.exe)?\W*\s+\d+\s+/dest:|mstsc(\.exe)?\W*.*/restrictedadmin|SharpRDP|fDenyTSConnections|Enable-NetFirewallRule.*Remote Desktop|netsh.*firewall.*(3389|remote desktop)"
+    | project Timestamp, DeviceName, Signal = "CommandLine", Detail = ProcessCommandLine, Account = AccountName, InitiatingProcessFileName
+),
+(
+    DeviceRegistryEvents
+    | where Timestamp > ago(lookback)
+    | where RegistryKey matches regex @"(?i)\\Control\\Terminal Server$" and RegistryValueName =~ "fDenyTSConnections" and RegistryValueData == "0"
+    | project Timestamp, DeviceName, Signal = "RdpEnabledRegistry", Detail = RegistryKey, Account = InitiatingProcessAccountName, InitiatingProcessFileName
+)
+| order by Timestamp desc

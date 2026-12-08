@@ -1,0 +1,25 @@
+// ========================================================================================
+// ID:          IMP-004
+// Title:       Ransom note drops across many folders
+// Tactic:      Impact
+// MITRE:       T1486, T1491
+// Platform:    Defender XDR
+// Tables:      DeviceFileEvents
+// Description: The same note-like file name (README, DECRYPT, RESTORE, HOW_TO, RECOVER and
+//              similar, as TXT/HTML/HTA) created in twenty or more folders within fifteen
+//              minutes.
+// Tuning:      Software that drops README files into many install folders is rare; review
+//              the initiating process.
+// Reference:   https://attack.mitre.org/techniques/T1486/
+// Reference:   https://attack.mitre.org/techniques/T1491/
+// ========================================================================================
+
+let lookback = 7d;
+DeviceFileEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "FileCreated"
+| where FileName matches regex @"(?i)(readme|read_me|decrypt|restore|recover|how_to|howto|instruction|help_?me|ransom|unlock|files?_back|!!!).*\.(txt|html?|hta|rtf|url)$"
+| summarize Folders = dcount(tostring(parse_path(FolderPath).DirectoryPath)), Sample = make_set(FolderPath, 10)
+    by DeviceName, FileName, InitiatingProcessFileName, bin(Timestamp, 15m)
+| where Folders >= 20
+| order by Folders desc

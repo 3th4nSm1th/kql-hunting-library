@@ -1,0 +1,31 @@
+// ========================================================================================
+// ID:          EXF-004
+// Title:       Mail forwarding and redirect rules to external addresses
+// Tactic:      Exfiltration
+// MITRE:       T1114.003, T1020
+// Platform:    Defender XDR
+// Tables:      CloudAppEvents
+// Description: Inbox rules, mailbox forwarding settings and transport rules that forward,
+//              redirect or BCC mail to addresses outside your domains. A staple of BEC
+//              persistence.
+// Tuning:      Set internalDomains to every accepted domain in your tenant. Outbound spam
+//              policy may already block external auto-forwarding; this finds attempts
+//              either way.
+// Reference:   https://attack.mitre.org/techniques/T1114/003/
+// Reference:   https://attack.mitre.org/techniques/T1020/
+// ========================================================================================
+
+let lookback = 30d;
+let internalDomains = dynamic(["contoso.com","contoso.onmicrosoft.com"]);
+CloudAppEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("New-InboxRule","Set-InboxRule","UpdateInboxRules","Set-Mailbox","New-TransportRule","Set-TransportRule")
+| extend Params = tostring(parse_json(RawEventData).Parameters)
+| where Params has_any ("ForwardTo","RedirectTo","ForwardAsAttachmentTo","ForwardingSmtpAddress","ForwardingAddress","BlindCopyTo","RedirectMessageTo")
+| extend Targets = extract_all(@"([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})", Params)
+| mv-expand Target = Targets to typeof(string)
+| extend TargetDomain = tolower(tostring(split(Target, "@")[1]))
+| where TargetDomain !in (internalDomains)
+| summarize ExternalTargets = make_set(Target, 10), Actions = make_set(ActionType), IPs = make_set(IPAddress, 5), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    by AccountDisplayName, AccountObjectId
+| order by FirstSeen desc

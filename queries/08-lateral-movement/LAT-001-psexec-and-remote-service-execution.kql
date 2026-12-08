@@ -1,0 +1,41 @@
+// ========================================================================================
+// ID:          LAT-001
+// Title:       PsExec and remote service execution
+// Tactic:      Lateral Movement
+// MITRE:       T1569.002, T1021.002
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: PsExec, PAExec, RemCom and CSExec clients and services, plus services.exe
+//              spawning shells with loopback admin share redirection, COMSPEC or batch-file
+//              echoes typical of Impacket smbexec and similar tools.
+// Tuning:      Sanctioned admin use of PsExec should come from known jump hosts and admin
+//              accounts.
+// Reference:   https://attack.mitre.org/techniques/T1569/002/
+// Reference:   https://attack.mitre.org/techniques/T1021/002/
+// ========================================================================================
+
+let lookback = 7d;
+union
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where InitiatingProcessFileName in~ ("psexesvc.exe","paexec.exe","remcomsvc.exe","csexecsvc.exe")
+         or FileName in~ ("psexesvc.exe","paexec.exe","remcomsvc.exe","csexecsvc.exe")
+         or ProcessVersionInfoOriginalFileName =~ "psexesvc.exe"
+    | project Timestamp, DeviceName, Signal = "RemoteServiceTool", AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+),
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where InitiatingProcessFileName =~ "services.exe"
+    | where FileName in~ ("cmd.exe","powershell.exe","pwsh.exe","rundll32.exe","mshta.exe")
+    | where ProcessCommandLine matches regex @"(?i)\\\\127\.0\.0\.1\\|__output|%COMSPEC%|echo\s+.+>\s*\S+\.bat|\\ADMIN\$\\|\\C\$\\"
+    | project Timestamp, DeviceName, Signal = "ServiceSpawnedShell", AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+),
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where FileName in~ ("psexec.exe","psexec64.exe","paexec.exe") or ProcessCommandLine matches regex @"(?i)psexec(64)?(\.exe)?\W*\s+.*\\\\"
+    | project Timestamp, DeviceName, Signal = "PsExecClient", AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+)
+| order by Timestamp desc

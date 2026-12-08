@@ -1,0 +1,26 @@
+// ========================================================================================
+// ID:          ID-001
+// Title:       MFA fatigue (push bombing)
+// Tactic:      Identity and Cloud (Entra ID / M365)
+// MITRE:       T1621
+// Platform:    Sentinel
+// Tables:      SigninLogs
+// Description: Users with three or more MFA failures in an hour (result 500121), how many
+//              were explicit denials, and whether a successful sign-in followed. A success
+//              after a string of denials usually means the user gave in.
+// Tuning:      Number matching blunts this attack, but repeated prompts still indicate the
+//              password is known to an attacker.
+// Reference:   https://attack.mitre.org/techniques/T1621/
+// ========================================================================================
+
+let lookback = 1d;
+SigninLogs
+| where TimeGenerated > ago(lookback)
+| where ResultType in ("500121","50074","50076","0")
+| summarize MfaFailures = countif(ResultType == "500121"), Denied = countif(ResultType == "500121" and AuthenticationDetails has "denied"),
+            Successes = countif(ResultType == "0"), IPs = make_set(IPAddress, 10), Countries = make_set(tostring(LocationDetails.countryOrRegion), 10),
+            FirstFail = minif(TimeGenerated, ResultType == "500121"), LastSuccess = maxif(TimeGenerated, ResultType == "0")
+    by UserPrincipalName, bin(TimeGenerated, 1h)
+| where MfaFailures >= 3
+| extend SucceededAfterFailures = isnotnull(LastSuccess) and LastSuccess > FirstFail
+| order by SucceededAfterFailures desc, MfaFailures desc

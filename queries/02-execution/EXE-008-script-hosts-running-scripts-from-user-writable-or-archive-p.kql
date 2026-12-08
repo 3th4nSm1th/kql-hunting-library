@@ -1,0 +1,25 @@
+// ========================================================================================
+// ID:          EXE-008
+// Title:       Script hosts running scripts from user-writable or archive paths
+// Tactic:      Execution
+// MITRE:       T1059.005, T1059.007, T1204.002
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: wscript/cscript executing JS, JSE, VBS, VBE or WSF files from Downloads,
+//              Temp, AppData, Outlook cache or extracted archives, or when launched by
+//              Office and archive tools.
+// Tuning:      Logon scripts from SYSVOL/NETLOGON are excluded by the path regex; add any
+//              internal script shares if they appear.
+// Reference:   https://attack.mitre.org/techniques/T1059/005/
+// Reference:   https://attack.mitre.org/techniques/T1059/007/
+// Reference:   https://attack.mitre.org/techniques/T1204/002/
+// ========================================================================================
+
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where FileName in~ ("wscript.exe","cscript.exe")
+| where ProcessCommandLine matches regex @"(?i)\\(AppData|Temp|Downloads|Users\\Public|ProgramData|INetCache|Content\.Outlook|Desktop)\\.*\.(js|jse|vbs|vbe|wsf|wsh)\b"
+     or InitiatingProcessFileName in~ ("winword.exe","excel.exe","outlook.exe","7zFM.exe","WinRAR.exe","explorer.exe") and ProcessCommandLine matches regex @"(?i)\.(js|jse|vbe|wsf)\b"
+| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+| order by Timestamp desc

@@ -1,0 +1,27 @@
+// ========================================================================================
+// ID:          EML-003
+// Title:       QR code URLs in delivered mail
+// Tactic:      Email Threats
+// MITRE:       T1566.002
+// Platform:    Defender XDR
+// Tables:      EmailUrlInfo, EmailEvents
+// Description: URLs that Defender extracted from QR codes in delivered messages. Quishing
+//              moves the click to a phone, outside endpoint and proxy controls.
+// Tuning:      Requires the UrlLocation field in EmailUrlInfo. Event invitations and
+//              signatures sometimes contain QR codes; review the domains.
+// Reference:   https://attack.mitre.org/techniques/T1566/002/
+// ========================================================================================
+
+let lookback = 7d;
+EmailUrlInfo
+| where Timestamp > ago(lookback)
+| where UrlLocation == "QRCode"
+| join kind=inner (
+    EmailEvents
+    | where Timestamp > ago(lookback)
+    | where EmailDirection == "Inbound" and DeliveryAction == "Delivered"
+    | project NetworkMessageId, RecipientEmailAddress, SenderFromAddress, Subject, ThreatTypes, DeliveryLocation
+    ) on NetworkMessageId
+| summarize Recipients = dcount(RecipientEmailAddress), RecipientSample = make_set(RecipientEmailAddress, 20), Subjects = make_set(Subject, 5)
+    by UrlDomain, Url, SenderFromAddress
+| order by Recipients desc

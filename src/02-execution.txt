@@ -1,0 +1,279 @@
+#### ID: EXE-001
+Title: Encoded PowerShell commands with decoded payload
+MITRE: T1059.001, T1027
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: PowerShell launched with -EncodedCommand (or any abbreviation). The base64 payload is decoded inline and flagged when it contains download, execution or in-memory loading keywords.
+Tuning: Some management tools (SCCM, Intune scripts, RMM agents) use encoded commands; baseline by InitiatingProcessFileName and the decoded content.
+----
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where FileName in~ ("powershell.exe","pwsh.exe","powershell_ise.exe") or ProcessVersionInfoOriginalFileName =~ "PowerShell.EXE"
+| extend B64 = extract(@"(?i)\s[-/]e[a-z]*\s+\W?([A-Za-z0-9+/=]{16,})", 1, ProcessCommandLine)
+| where isnotempty(B64)
+| extend Decoded = replace_regex(base64_decode_tostring(B64), @"\x00", "")
+| extend SuspiciousDecoded = Decoded has_any ("IEX","Invoke-Expression","DownloadString","DownloadData","DownloadFile","WebClient","FromBase64String","Invoke-WebRequest","Start-BitsTransfer","Reflection.Assembly","VirtualAlloc","bxor","Hidden","bypass","AmsiUtils")
+| project Timestamp, DeviceName, AccountName, InitiatingProcessFileName, InitiatingProcessCommandLine, Decoded, SuspiciousDecoded, ProcessCommandLine
+| order by SuspiciousDecoded desc, Timestamp desc
+
+#### ID: EXE-002
+Title: PowerShell download cradles
+MITRE: T1059.001, T1105
+Platform: Defender XDR
+Tables: DeviceProcessEvents, DeviceEvents
+Description: PowerShell command lines containing web download primitives, plus PowerShell sessions whose executed cmdlets combine a web request with an execution cmdlet (captured via PowerShellCommand telemetry).
+Tuning: Package managers, module installs and vendor scripts call Invoke-WebRequest legitimately. Focus on unusual parents and user-writable output paths.
+----
+let lookback = 7d;
+let cradle = dynamic(["DownloadString","DownloadFile","DownloadData","WebClient","Invoke-WebRequest","Invoke-RestMethod","Start-BitsTransfer","XMLHTTP","WinHttpRequest"]);
+union
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where FileName in~ ("powershell.exe","pwsh.exe")
+    | where ProcessCommandLine has_any (cradle) or ProcessCommandLine matches regex @"(?i)\b(iwr|irm|wget|curl)\b.+https?://"
+    | project Timestamp, DeviceName, AccountName, Source = "CommandLine", Command = ProcessCommandLine, Parent = InitiatingProcessFileName
+),
+(
+    DeviceEvents
+    | where Timestamp > ago(lookback)
+    | where ActionType == "PowerShellCommand"
+    | extend Cmdlet = tostring(parse_json(AdditionalFields).Command)
+    | summarize Cmdlets = make_set(Cmdlet, 100), Timestamp = min(Timestamp)
+        by DeviceName, AccountName, InitiatingProcessId, InitiatingProcessParentFileName
+    | where Cmdlets has_any ("Invoke-WebRequest","Invoke-RestMethod","Start-BitsTransfer")
+        and Cmdlets has_any ("Invoke-Expression","Invoke-Command","Start-Process","Add-Type")
+    | project Timestamp, DeviceName, AccountName, Source = "PowerShellCommand", Command = strcat_array(Cmdlets, ", "), Parent = InitiatingProcessParentFileName
+)
+| order by Timestamp desc
+
+#### ID: EXE-003
+Title: Office applications spawning suspicious child processes
+MITRE: T1204.002, T1566.001, T1059
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: Word, Excel, PowerPoint, Outlook, OneNote and other Office apps launching script hosts, shells, LOLBins or binaries from user-writable folders. The traditional malicious-document execution pattern.
+Tuning: Add-ins and macros used by finance or engineering teams can be noisy; baseline by child command line. ASR rules block much of this; this hunt finds what slipped through or is in audit mode.
+----
+let lookback = 7d;
+let officeApps = dynamic(["winword.exe","excel.exe","powerpnt.exe","outlook.exe","msaccess.exe","mspub.exe","onenote.exe","visio.exe"]);
+let suspiciousChildren = dynamic(["cmd.exe","powershell.exe","pwsh.exe","wscript.exe","cscript.exe","mshta.exe","rundll32.exe","regsvr32.exe","certutil.exe","bitsadmin.exe","msbuild.exe","installutil.exe","schtasks.exe","wmic.exe","curl.exe","hh.exe","forfiles.exe","bash.exe","msiexec.exe"]);
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where InitiatingProcessFileName in~ (officeApps)
+| where FileName in~ (suspiciousChildren)
+     or FolderPath matches regex @"(?i)\\(AppData|Temp|Users\\Public|ProgramData|Downloads)\\"
+| project Timestamp, DeviceName, AccountName, InitiatingProcessFileName, InitiatingProcessCommandLine, FileName, FolderPath, ProcessCommandLine, SHA256
+| order by Timestamp desc
+
+#### ID: EXE-004
+Title: MSHTA execution with remote or inline script
+MITRE: T1218.005
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: All mshta.exe executions with reason flags for remote URLs or UNC paths, inline javascript/vbscript, and HTA files in user-writable folders. mshta is rarely needed in modern environments.
+Tuning: If mshta is used by a legacy line-of-business app, exclude that exact command line.
+----
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where FileName =~ "mshta.exe" or ProcessVersionInfoOriginalFileName =~ "MSHTA.EXE"
+| extend Remote = ProcessCommandLine matches regex @"(?i)https?://|\\\\[^\\]+\\",
+         InlineScript = ProcessCommandLine matches regex @"(?i)(javascript|vbscript):",
+         UserPath = ProcessCommandLine matches regex @"(?i)\\(AppData|Temp|Downloads|Users\\Public|INetCache)\\"
+| project Timestamp, DeviceName, AccountName, InitiatingProcessFileName, ProcessCommandLine, Remote, InlineScript, UserPath
+| order by Remote desc, InlineScript desc, Timestamp desc
+
+#### ID: EXE-005
+Title: Suspicious rundll32 usage
+MITRE: T1218.011
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: rundll32 with no arguments (typical of injected beacons), script execution via mshtml, exports by ordinal, DLLs in user-writable paths, comsvcs MiniDump, or non-DLL file extensions.
+Tuning: Control panel applets and printing generate ordinal calls; review the Reason column and exclude stable patterns.
+----
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where FileName =~ "rundll32.exe" or ProcessVersionInfoOriginalFileName =~ "RUNDLL32.EXE"
+| extend Reason = case(
+    ProcessCommandLine matches regex @"(?i)rundll32(\.exe)?\W?\s*$", "No arguments",
+    ProcessCommandLine matches regex @"(?i)javascript:|mshtml", "Script via mshtml",
+    ProcessCommandLine matches regex @"(?i)comsvcs(\.dll)?\W+.*minidump", "comsvcs MiniDump",
+    ProcessCommandLine matches regex @"(?i)\\(AppData|Temp|Users\\Public|ProgramData|Downloads)\\", "DLL in user-writable path",
+    ProcessCommandLine matches regex @"(?i)\.(txt|dat|log|png|jpg|gif|tmp|bin|db)\W*,", "Non-DLL extension",
+    ProcessCommandLine matches regex @",\s*#\d+", "Export by ordinal",
+    "")
+| where isnotempty(Reason)
+| project Timestamp, DeviceName, AccountName, Reason, ProcessCommandLine, InitiatingProcessFileName, InitiatingProcessCommandLine
+| order by Reason asc, Timestamp desc
+
+#### ID: EXE-006
+Title: Regsvr32 scriptlet and remote COM execution (Squiblydoo)
+MITRE: T1218.010
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: regsvr32 loading scriptlets via /i: with URLs or scrobj.dll, registering files from user-writable folders or with non-DLL extensions, or launched by Office and script hosts.
+Tuning: Software installers register DLLs from Program Files; those are excluded by the path logic.
+----
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where FileName =~ "regsvr32.exe" or ProcessVersionInfoOriginalFileName =~ "REGSVR32.EXE"
+| where ProcessCommandLine matches regex @"(?i)/i:\s*\S*(https?://|scrobj)|scrobj\.dll|\\(AppData|Temp|Users\\Public|ProgramData|Downloads)\\|\.(txt|dat|png|jpg|tmp|sct)\b"
+     or InitiatingProcessFileName in~ ("winword.exe","excel.exe","powerpnt.exe","outlook.exe","wscript.exe","cscript.exe","mshta.exe")
+| project Timestamp, DeviceName, AccountName, ProcessCommandLine, InitiatingProcessFileName, InitiatingProcessCommandLine
+| order by Timestamp desc
+
+#### ID: EXE-007
+Title: WMIC process creation, remote nodes and XSL execution
+MITRE: T1047, T1220
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: wmic.exe used to create processes, target remote nodes, load XSL stylesheets (Squiblytwo) or delete shadow copies.
+Tuning: Inventory scripts using wmic /node for read-only queries are common; focus on process call create and /format.
+----
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where FileName =~ "wmic.exe" or ProcessVersionInfoOriginalFileName =~ "wmic.exe"
+| where ProcessCommandLine matches regex @"(?i)process\s+call\s+create|/node:|/format:|\.xsl\b|shadowcopy\s+delete"
+| extend RemoteNode = extract(@"(?i)/node:\W?([^\s\x22']+)", 1, ProcessCommandLine)
+| project Timestamp, DeviceName, AccountName, RemoteNode, ProcessCommandLine, InitiatingProcessFileName
+| order by Timestamp desc
+
+#### ID: EXE-008
+Title: Script hosts running scripts from user-writable or archive paths
+MITRE: T1059.005, T1059.007, T1204.002
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: wscript/cscript executing JS, JSE, VBS, VBE or WSF files from Downloads, Temp, AppData, Outlook cache or extracted archives, or when launched by Office and archive tools.
+Tuning: Logon scripts from SYSVOL/NETLOGON are excluded by the path regex; add any internal script shares if they appear.
+----
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where FileName in~ ("wscript.exe","cscript.exe")
+| where ProcessCommandLine matches regex @"(?i)\\(AppData|Temp|Downloads|Users\\Public|ProgramData|INetCache|Content\.Outlook|Desktop)\\.*\.(js|jse|vbs|vbe|wsf|wsh)\b"
+     or InitiatingProcessFileName in~ ("winword.exe","excel.exe","outlook.exe","7zFM.exe","WinRAR.exe","explorer.exe") and ProcessCommandLine matches regex @"(?i)\.(js|jse|vbe|wsf)\b"
+| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+| order by Timestamp desc
+
+#### ID: EXE-009
+Title: Trusted developer utilities used for proxy execution
+MITRE: T1127.001, T1218.004, T1218.009
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: MSBuild, InstallUtil, RegAsm, RegSvcs, CSC, MSXSL, IEExec and CDB launched by shells, script hosts, Office or Explorer instead of development tooling, or operating on files in user-writable paths.
+Tuning: csc.exe spawned by PowerShell is normal for Add-Type; review the PowerShell parent before dismissing. Exclude build servers by DeviceName.
+----
+let lookback = 7d;
+let devTools = dynamic(["msbuild.exe","installutil.exe","regasm.exe","regsvcs.exe","csc.exe","vbc.exe","jsc.exe","ieexec.exe","msxsl.exe","cdb.exe","rcsi.exe"]);
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where FileName in~ (devTools) or ProcessVersionInfoOriginalFileName in~ (devTools)
+| where InitiatingProcessFileName in~ ("cmd.exe","powershell.exe","pwsh.exe","wscript.exe","cscript.exe","mshta.exe","rundll32.exe","explorer.exe","winword.exe","excel.exe","wmiprvse.exe")
+     or ProcessCommandLine matches regex @"(?i)\\(AppData|Temp|Users\\Public|ProgramData|Downloads)\\"
+| summarize Executions = count(), Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 10),
+            SampleCmd = take_any(ProcessCommandLine), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    by FileName, InitiatingProcessFileName, AccountName
+| order by Devices asc
+
+#### ID: EXE-010
+Title: Rare executables running from user-writable paths
+MITRE: T1204.002, T1036
+Platform: Defender XDR
+Tables: DeviceProcessEvents, FileProfile
+Description: Binaries executed from Public, ProgramData, Temp, AppData, Downloads or PerfLogs that ran on three or fewer devices and have low global prevalence according to Microsoft file intelligence.
+Tuning: Per-user installers (Teams, Zoom, Chrome) live in AppData but have high global prevalence and are filtered out by the prevalence threshold.
+----
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where FolderPath matches regex @"(?i)^c:\\(users\\public|programdata|windows\\temp|perflogs|users\\[^\\]+\\(appdata\\(local\\temp|roaming)|downloads|music|pictures|videos))\\"
+| summarize Executions = count(), Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 5),
+            CmdSample = take_any(ProcessCommandLine), FirstSeen = min(Timestamp)
+    by SHA1, FileName
+| where Devices <= 3
+| invoke FileProfile(SHA1, 1000)
+| where isnull(GlobalPrevalence) or GlobalPrevalence < 500
+| project FileName, SHA1, Devices, Executions, GlobalPrevalence, GlobalFirstSeen, Signer, IsCertificateValid, DeviceSample, CmdSample, FirstSeen
+| order by GlobalPrevalence asc
+
+#### ID: EXE-011
+Title: PowerShell launched with stacked evasion flags
+MITRE: T1059.001, T1564.003
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: PowerShell command lines that combine three or more of hidden window, execution policy bypass, NoProfile and NonInteractive. Each is common alone; together they are typical of malicious launchers.
+Tuning: Scheduled maintenance scripts often use this combination; baseline by parent and command line.
+----
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where FileName in~ ("powershell.exe","pwsh.exe")
+| extend Hidden = ProcessCommandLine matches regex @"(?i)\s[-/]w[a-z]*\s+(h[a-z]*|1)\b",
+         Bypass = ProcessCommandLine matches regex @"(?i)\s[-/]e[a-z]*\s+(bypass|unrestricted)\b",
+         NoProfile = ProcessCommandLine matches regex @"(?i)\s[-/]nop[a-z]*\b",
+         NonInteractive = ProcessCommandLine matches regex @"(?i)\s[-/]noni[a-z]*\b"
+| extend Score = iff(Hidden, 1, 0) + iff(Bypass, 1, 0) + iff(NoProfile, 1, 0) + iff(NonInteractive, 1, 0)
+| where Score >= 3
+| summarize Count = count(), Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 10), Sample = take_any(ProcessCommandLine)
+    by InitiatingProcessFileName, Score
+| order by Devices asc
+
+#### ID: EXE-012
+Title: LOLBins making internet connections
+MITRE: T1218, T1105
+Platform: Defender XDR
+Tables: DeviceNetworkEvents
+Description: Living-off-the-land binaries (certutil, mshta, rundll32, regsvr32, MSBuild, BITSAdmin, script hosts and others) connecting to public IP addresses. These rarely need direct internet access.
+Tuning: msiexec and wscript may contact vendor or CRL endpoints; review Urls and exclude known-good destinations.
+----
+let lookback = 7d;
+let lolbins = dynamic(["certutil.exe","mshta.exe","rundll32.exe","regsvr32.exe","msbuild.exe","installutil.exe","regasm.exe","regsvcs.exe","bitsadmin.exe","wscript.exe","cscript.exe","msiexec.exe","cmstp.exe","hh.exe","forfiles.exe","odbcconf.exe","finger.exe","esentutl.exe","expand.exe","msxsl.exe","ieexec.exe","presentationhost.exe","xwizard.exe","wmic.exe","notepad.exe","calc.exe","control.exe","cmd.exe"]);
+DeviceNetworkEvents
+| where Timestamp > ago(lookback)
+| where InitiatingProcessFileName in~ (lolbins)
+| where RemoteIPType == "Public" and ActionType in ("ConnectionSuccess","ConnectionAttempt")
+| summarize Connections = count(), Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 10),
+            Urls = make_set(RemoteUrl, 20), IPs = make_set(RemoteIP, 20), SampleCmd = take_any(InitiatingProcessCommandLine)
+    by InitiatingProcessFileName
+| order by Devices asc
+
+#### ID: EXE-013
+Title: Command-line file downloaders
+MITRE: T1105
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: certutil urlcache, BITSAdmin transfers, curl writing to disk and PowerShell file download methods. Frequently the second stage after initial execution.
+Tuning: curl -o is common for admins and developers; prioritize downloads into Temp, Public or ProgramData and unusual parent processes.
+----
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where (FileName =~ "certutil.exe" and ProcessCommandLine matches regex @"(?i)urlcache|verifyctl")
+     or (FileName =~ "bitsadmin.exe" and ProcessCommandLine matches regex @"(?i)/transfer|/addfile|/download")
+     or (FileName =~ "curl.exe" and ProcessCommandLine matches regex @"(?i)\s(-o|-O|--output|--remote-name)\b")
+     or (FileName in~ ("powershell.exe","pwsh.exe") and ProcessCommandLine matches regex @"(?i)Start-BitsTransfer|DownloadFile|-OutFile")
+| extend Url = extract(@"(?i)(https?://[^\s\x22']+)", 1, ProcessCommandLine)
+| project Timestamp, DeviceName, AccountName, FileName, Url, ProcessCommandLine, InitiatingProcessFileName
+| order by Timestamp desc
+
+#### ID: EXE-014
+Title: Browsers spawning script engines or shells
+MITRE: T1189, T1204.001, T1027.006
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: Chrome, Edge, Firefox and other browsers launching PowerShell, cmd, script hosts, mshta, rundll32 or regsvr32. Can indicate browser exploitation, HTML smuggling follow-through or malicious extensions.
+Tuning: Native messaging hosts for extensions launch through cmd with a chrome-extension or moz-extension origin; those are excluded.
+----
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where InitiatingProcessFileName in~ ("chrome.exe","msedge.exe","firefox.exe","iexplore.exe","brave.exe","opera.exe","vivaldi.exe")
+| where FileName in~ ("powershell.exe","pwsh.exe","cmd.exe","wscript.exe","cscript.exe","mshta.exe","rundll32.exe","regsvr32.exe","bitsadmin.exe","certutil.exe")
+| where not(ProcessCommandLine has_any ("chrome-extension://","moz-extension://"))
+| project Timestamp, DeviceName, AccountName, InitiatingProcessFileName, FileName, ProcessCommandLine
+| order by Timestamp desc

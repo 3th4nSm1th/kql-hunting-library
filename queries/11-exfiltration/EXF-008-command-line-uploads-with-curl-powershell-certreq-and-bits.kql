@@ -1,0 +1,26 @@
+// ========================================================================================
+// ID:          EXF-008
+// Title:       Command-line uploads with curl, PowerShell, certreq and BITS
+// Tactic:      Exfiltration
+// MITRE:       T1048, T1567
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: curl form posts and file uploads, PowerShell POST/PUT with -InFile or
+//              WebClient upload methods, certreq -Post and BITS upload jobs. These are
+//              lightweight ways to push files out without extra tooling.
+// Tuning:      API scripts post JSON with curl -d; the regex requires an @file reference
+//              for -d to cut that noise.
+// Reference:   https://attack.mitre.org/techniques/T1048/
+// Reference:   https://attack.mitre.org/techniques/T1567/
+// ========================================================================================
+
+let lookback = 30d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where (FileName =~ "curl.exe" and ProcessCommandLine matches regex @"(?i)\s(-F|--form|-T|--upload-file)\s|\s(-d|--data|--data-binary)\s+\W?@")
+     or (FileName in~ ("powershell.exe","pwsh.exe") and ProcessCommandLine matches regex @"(?i)(Invoke-WebRequest|Invoke-RestMethod|iwr|irm).*-Method\s+(Post|Put).*-InFile|UploadFile|UploadData|UploadString")
+     or (FileName =~ "certreq.exe" and ProcessCommandLine matches regex @"(?i)-Post")
+     or (FileName =~ "bitsadmin.exe" and ProcessCommandLine matches regex @"(?i)/upload")
+| extend Url = extract(@"(?i)(https?://[^\s\x22']+)", 1, ProcessCommandLine)
+| project Timestamp, DeviceName, AccountName, FileName, Url, ProcessCommandLine, InitiatingProcessFileName
+| order by Timestamp desc

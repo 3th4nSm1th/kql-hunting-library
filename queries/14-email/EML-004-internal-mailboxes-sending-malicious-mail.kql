@@ -1,0 +1,24 @@
+// ========================================================================================
+// ID:          EML-004
+// Title:       Internal mailboxes sending malicious mail
+// Tactic:      Email Threats
+// MITRE:       T1534, T1078
+// Platform:    Defender XDR
+// Tables:      EmailEvents
+// Description: Internal senders whose intra-org or outbound messages were flagged with any
+//              threat type. A compromised mailbox is often used to phish colleagues and
+//              partners.
+// Tuning:      Forwarded phish reported by users to a shared mailbox can show here; exclude
+//              your phish-report address.
+// Reference:   https://attack.mitre.org/techniques/T1534/
+// Reference:   https://attack.mitre.org/techniques/T1078/
+// ========================================================================================
+
+let lookback = 7d;
+EmailEvents
+| where Timestamp > ago(lookback)
+| where EmailDirection in ("Intra-org","Outbound")
+| where isnotempty(ThreatTypes)
+| summarize Messages = count(), Recipients = dcount(RecipientEmailAddress), Subjects = make_set(Subject, 10), Threats = make_set(ThreatTypes, 5), Directions = make_set(EmailDirection)
+    by SenderFromAddress
+| order by Recipients desc

@@ -1,0 +1,30 @@
+// ========================================================================================
+// ID:          ID-002
+// Title:       Successful sign-ins from a country new to the user
+// Tactic:      Identity and Cloud (Entra ID / M365)
+// MITRE:       T1078.004
+// Platform:    Sentinel
+// Tables:      SigninLogs
+// Description: Successful sign-ins in the last day from a country the user has not signed
+//              in from in the previous 30 days.
+// Tuning:      Travelers trigger this; combine with device compliance or MFA method to
+//              prioritize.
+// Reference:   https://attack.mitre.org/techniques/T1078/004/
+// ========================================================================================
+
+let lookback = 1d;
+let baseline = 30d;
+let known = SigninLogs
+    | where TimeGenerated between (ago(baseline) .. ago(lookback))
+    | where ResultType == "0"
+    | extend Country = tostring(LocationDetails.countryOrRegion)
+    | summarize KnownCountries = make_set(Country) by UserPrincipalName;
+SigninLogs
+| where TimeGenerated > ago(lookback)
+| where ResultType == "0"
+| extend Country = tostring(LocationDetails.countryOrRegion), City = tostring(LocationDetails.city)
+| join kind=inner known on UserPrincipalName
+| where not(set_has_element(KnownCountries, Country))
+| summarize SignIns = count(), IPs = make_set(IPAddress, 10), Apps = make_set(AppDisplayName, 10), Cities = make_set(City, 5), FirstSeen = min(TimeGenerated)
+    by UserPrincipalName, Country, Known = tostring(KnownCountries)
+| order by FirstSeen desc

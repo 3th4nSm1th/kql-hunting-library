@@ -1,0 +1,36 @@
+// ========================================================================================
+// ID:          PER-006
+// Title:       WMI event subscription persistence
+// Tactic:      Persistence
+// MITRE:       T1546.003
+// Platform:    Defender XDR
+// Tables:      DeviceEvents, DeviceProcessEvents
+// Description: WMI filter-to-consumer bindings, processes spawned by the WMI standard event
+//              consumer host (scrcons.exe), and command lines that build event filters or
+//              consumers.
+// Tuning:      Some monitoring and backup products register permanent WMI subscriptions;
+//              review the consumer details once and exclude.
+// Reference:   https://attack.mitre.org/techniques/T1546/003/
+// ========================================================================================
+
+let lookback = 30d;
+union
+(
+    DeviceEvents
+    | where Timestamp > ago(lookback)
+    | where ActionType == "WmiBindEventFilterToConsumer"
+    | project Timestamp, DeviceName, Signal = "WmiBindEventFilterToConsumer", Detail = tostring(AdditionalFields), Account = InitiatingProcessAccountName, InitiatingProcessFileName
+),
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where InitiatingProcessFileName =~ "scrcons.exe"
+    | project Timestamp, DeviceName, Signal = "ScrconsChild", Detail = ProcessCommandLine, Account = AccountName, InitiatingProcessFileName
+),
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where ProcessCommandLine matches regex @"(?i)__EventFilter|CommandLineEventConsumer|ActiveScriptEventConsumer|__FilterToConsumerBinding|Register-WmiEvent|Register-CimIndicationEvent"
+    | project Timestamp, DeviceName, Signal = "SubscriptionCommandLine", Detail = ProcessCommandLine, Account = AccountName, InitiatingProcessFileName
+)
+| order by Timestamp desc

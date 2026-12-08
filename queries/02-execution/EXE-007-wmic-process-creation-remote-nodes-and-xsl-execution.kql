@@ -1,0 +1,23 @@
+// ========================================================================================
+// ID:          EXE-007
+// Title:       WMIC process creation, remote nodes and XSL execution
+// Tactic:      Execution
+// MITRE:       T1047, T1220
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: wmic.exe used to create processes, target remote nodes, load XSL stylesheets
+//              (Squiblytwo) or delete shadow copies.
+// Tuning:      Inventory scripts using wmic /node for read-only queries are common; focus
+//              on process call create and /format.
+// Reference:   https://attack.mitre.org/techniques/T1047/
+// Reference:   https://attack.mitre.org/techniques/T1220/
+// ========================================================================================
+
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where FileName =~ "wmic.exe" or ProcessVersionInfoOriginalFileName =~ "wmic.exe"
+| where ProcessCommandLine matches regex @"(?i)process\s+call\s+create|/node:|/format:|\.xsl\b|shadowcopy\s+delete"
+| extend RemoteNode = extract(@"(?i)/node:\W?([^\s\x22']+)", 1, ProcessCommandLine)
+| project Timestamp, DeviceName, AccountName, RemoteNode, ProcessCommandLine, InitiatingProcessFileName
+| order by Timestamp desc

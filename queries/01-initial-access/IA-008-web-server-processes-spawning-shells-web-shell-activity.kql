@@ -1,0 +1,26 @@
+// ========================================================================================
+// ID:          IA-008
+// Title:       Web server processes spawning shells (web shell activity)
+// Tactic:      Initial Access
+// MITRE:       T1190, T1505.003
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: IIS, Apache, Tomcat, Exchange and other web server processes launching
+//              command interpreters or recon tools. A classic sign of a web shell or
+//              exploited public-facing application.
+// Tuning:      Some management agents legitimately shell out from w3wp; baseline per
+//              application pool using InitiatingProcessCommandLine.
+// Reference:   https://attack.mitre.org/techniques/T1190/
+// Reference:   https://attack.mitre.org/techniques/T1505/003/
+// ========================================================================================
+
+let lookback = 7d;
+let webServers = dynamic(["w3wp.exe","httpd.exe","nginx.exe","php-cgi.exe","php.exe","tomcat.exe","tomcat8.exe","tomcat9.exe","tomcat10.exe","UMWorkerProcess.exe","beasvc.exe","coldfusion.exe","jboss.exe"]);
+let shells = dynamic(["cmd.exe","powershell.exe","pwsh.exe","whoami.exe","net.exe","net1.exe","certutil.exe","bitsadmin.exe","nltest.exe","rundll32.exe","regsvr32.exe","mshta.exe","wscript.exe","cscript.exe","curl.exe","systeminfo.exe","tasklist.exe","ipconfig.exe","quser.exe","hostname.exe"]);
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where InitiatingProcessFileName in~ (webServers)
+     or (InitiatingProcessFileName =~ "java.exe" and InitiatingProcessCommandLine has_any ("tomcat","catalina","jboss","weblogic","confluence","jira","bitbucket"))
+| where FileName in~ (shells)
+| project Timestamp, DeviceName, AccountName, InitiatingProcessFileName, InitiatingProcessCommandLine, FileName, ProcessCommandLine
+| order by Timestamp desc

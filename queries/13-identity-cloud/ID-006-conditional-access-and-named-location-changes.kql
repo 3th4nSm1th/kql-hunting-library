@@ -1,0 +1,25 @@
+// ========================================================================================
+// ID:          ID-006
+// Title:       Conditional Access and named location changes
+// Tactic:      Identity and Cloud (Entra ID / M365)
+// MITRE:       T1556.009, T1562
+// Platform:    Sentinel
+// Tables:      AuditLogs
+// Description: Creation, modification and deletion of Conditional Access policies and named
+//              locations, with the new policy value. Attackers weaken or exclude themselves
+//              from CA to keep access.
+// Tuning:      Should align with change management; disabled or deleted policies deserve
+//              immediate review.
+// Reference:   https://attack.mitre.org/techniques/T1556/009/
+// Reference:   https://attack.mitre.org/techniques/T1562/
+// ========================================================================================
+
+let lookback = 30d;
+AuditLogs
+| where TimeGenerated > ago(lookback)
+| where OperationName has "conditional access policy" or OperationName has "named location"
+| extend Actor = coalesce(tostring(InitiatedBy.user.userPrincipalName), tostring(InitiatedBy.app.displayName)),
+         PolicyName = tostring(TargetResources[0].displayName),
+         NewValue = tostring(TargetResources[0].modifiedProperties[0].newValue)
+| project TimeGenerated, OperationName, Result, Actor, PolicyName, NewValue
+| order by TimeGenerated desc

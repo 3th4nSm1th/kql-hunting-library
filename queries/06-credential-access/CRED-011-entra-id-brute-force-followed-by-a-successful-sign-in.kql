@@ -1,0 +1,25 @@
+// ========================================================================================
+// ID:          CRED-011
+// Title:       Entra ID brute force followed by a successful sign-in
+// Tactic:      Credential Access
+// MITRE:       T1110.001
+// Platform:    Sentinel
+// Tables:      SigninLogs
+// Description: Users with ten or more password failures in a day who then signed in
+//              successfully after the first failure. A strong indicator of a guessed
+//              password.
+// Tuning:      Users who forgot their password generate this; check whether the success IP
+//              matches the failure IPs and the user's normal location.
+// Reference:   https://attack.mitre.org/techniques/T1110/001/
+// ========================================================================================
+
+let lookback = 1d;
+let threshold = 10;
+SigninLogs
+| where TimeGenerated > ago(lookback)
+| summarize Failures = countif(ResultType in ("50126","50053")), Successes = countif(ResultType == "0"),
+            FirstFailure = minif(TimeGenerated, ResultType in ("50126","50053")), LastSuccess = maxif(TimeGenerated, ResultType == "0"),
+            FailureIPs = make_set_if(IPAddress, ResultType in ("50126","50053"), 20), SuccessIPs = make_set_if(IPAddress, ResultType == "0", 20)
+    by UserPrincipalName
+| where Failures >= threshold and Successes > 0 and LastSuccess > FirstFailure
+| order by Failures desc

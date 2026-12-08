@@ -1,0 +1,24 @@
+// ========================================================================================
+// ID:          PER-014
+// Title:       Web shell files written to web roots
+// Tactic:      Persistence
+// MITRE:       T1505.003
+// Platform:    Defender XDR
+// Tables:      DeviceFileEvents
+// Description: ASPX, ASHX, ASMX, ASP, JSP, PHP and CFM files created or modified in IIS,
+//              Exchange, Tomcat and Apache web directories. Writes by the web server
+//              process itself are the strongest signal.
+// Tuning:      Application deployments write these files in bulk; exclude your deployment
+//              service account or tool.
+// Reference:   https://attack.mitre.org/techniques/T1505/003/
+// ========================================================================================
+
+let lookback = 30d;
+DeviceFileEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("FileCreated","FileModified","FileRenamed")
+| where FileName matches regex @"(?i)\.(aspx|ashx|asmx|asp|jsp|jspx|php|cfm)$"
+| where FolderPath matches regex @"(?i)\\inetpub\\|\\wwwroot\\|\\Exchange Server\\.*\\(FrontEnd|ClientAccess)\\|\\webapps\\|\\htdocs\\"
+| extend WriterIsWebServer = InitiatingProcessFileName in~ ("w3wp.exe","httpd.exe","php-cgi.exe","java.exe","tomcat9.exe","nginx.exe","UMWorkerProcess.exe")
+| project Timestamp, DeviceName, ActionType, FileName, FolderPath, SHA256, WriterIsWebServer, InitiatingProcessFileName, InitiatingProcessAccountName
+| order by WriterIsWebServer desc, Timestamp desc

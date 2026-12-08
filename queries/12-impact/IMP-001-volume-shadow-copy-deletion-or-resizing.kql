@@ -1,0 +1,21 @@
+// ========================================================================================
+// ID:          IMP-001
+// Title:       Volume shadow copy deletion or resizing
+// Tactic:      Impact
+// MITRE:       T1490
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: vssadmin delete shadows or resize shadowstorage, wmic shadowcopy delete,
+//              PowerShell Win32_ShadowCopy removal and diskshadow deletes. Almost always a
+//              ransomware precursor.
+// Tuning:      Backup products occasionally delete their own shadows through VSS APIs
+//              rather than these commands, so hits here are high fidelity.
+// Reference:   https://attack.mitre.org/techniques/T1490/
+// ========================================================================================
+
+let lookback = 30d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where ProcessCommandLine matches regex @"(?i)vssadmin(\.exe)?\W*\s+(delete\s+shadows|resize\s+shadowstorage)|wmic(\.exe)?\W*\s+shadowcopy\s+delete|Win32_ShadowCopy.*(Delete|Remove-)|Get-CimInstance\s+Win32_ShadowCopy.*Remove-CimInstance|diskshadow.*delete\s+shadows"
+| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName, InitiatingProcessCommandLine
+| order by Timestamp desc

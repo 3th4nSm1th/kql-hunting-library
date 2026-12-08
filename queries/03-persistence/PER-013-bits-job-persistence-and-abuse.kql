@@ -1,0 +1,31 @@
+// ========================================================================================
+// ID:          PER-013
+// Title:       BITS job persistence and abuse
+// Tactic:      Persistence
+// MITRE:       T1197
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: BITSAdmin job creation with notify commands, PowerShell BITS cmdlets, and
+//              processes spawned by the BITS service (which happens when a job notify
+//              command line fires).
+// Tuning:      Windows Update and some software updaters use BITS but rarely through
+//              bitsadmin.exe or SetNotifyCmdLine.
+// Reference:   https://attack.mitre.org/techniques/T1197/
+// ========================================================================================
+
+let lookback = 7d;
+union
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where (FileName =~ "bitsadmin.exe" and ProcessCommandLine matches regex @"(?i)/SetNotifyCmdLine|/addfile|/create|/resume|/transfer")
+         or (FileName in~ ("powershell.exe","pwsh.exe") and ProcessCommandLine has_any ("Start-BitsTransfer","Set-BitsTransfer"))
+    | project Timestamp, DeviceName, Signal = "BitsCommand", AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+),
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where InitiatingProcessFileName =~ "svchost.exe" and InitiatingProcessCommandLine matches regex @"(?i)-s\s+BITS"
+    | project Timestamp, DeviceName, Signal = "BitsServiceChild", AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+)
+| order by Timestamp desc

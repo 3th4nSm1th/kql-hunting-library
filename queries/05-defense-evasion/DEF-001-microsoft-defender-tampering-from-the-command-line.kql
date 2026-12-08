@@ -1,0 +1,32 @@
+// ========================================================================================
+// ID:          DEF-001
+// Title:       Microsoft Defender tampering from the command line
+// Tactic:      Defense Evasion
+// MITRE:       T1562.001
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents, DeviceEvents
+// Description: Set-MpPreference and Add-MpPreference calls that disable protections or add
+//              exclusions, registry edits disabling Defender, MpCmdRun definition removal,
+//              and Defender TamperingAttempt events.
+// Tuning:      Exclusion changes made by your management platform (Intune, GPO, SCCM)
+//              appear here; verify against approved baselines.
+// Reference:   https://attack.mitre.org/techniques/T1562/001/
+// ========================================================================================
+
+let lookback = 30d;
+union
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where ProcessCommandLine matches regex @"(?i)(Set|Add)-MpPreference.*(-Disable\w+\s+(\$true|1)|-Exclusion(Path|Extension|Process|IpAddress)|-(MAPSReporting|SubmitSamplesConsent|PUAProtection|EnableControlledFolderAccess)\s+(0|Disabled))"
+         or ProcessCommandLine matches regex @"(?i)Windows Defender.*(DisableAntiSpyware|DisableRealtimeMonitoring|DisableBehaviorMonitoring|DisableIOAVProtection|DisableAntiVirus)"
+         or ProcessCommandLine matches regex @"(?i)MpCmdRun(\.exe)?\W*.*-RemoveDefinitions"
+    | project Timestamp, DeviceName, Signal = "CommandLine", Detail = ProcessCommandLine, Account = AccountName, InitiatingProcessFileName
+),
+(
+    DeviceEvents
+    | where Timestamp > ago(lookback)
+    | where ActionType == "TamperingAttempt"
+    | project Timestamp, DeviceName, Signal = "TamperingAttempt", Detail = tostring(AdditionalFields), Account = InitiatingProcessAccountName, InitiatingProcessFileName
+)
+| order by Timestamp desc

@@ -1,0 +1,30 @@
+// ========================================================================================
+// ID:          C2-006
+// Title:       Rare domains contacted by non-browser processes
+// Tactic:      Command and Control
+// MITRE:       T1071.001, T1568
+// Platform:    Defender XDR
+// Tables:      DeviceNetworkEvents
+// Description: Domains contacted in the last day that were not seen anywhere in the prior
+//              two weeks and were reached by non-browser processes on two or fewer devices.
+// Tuning:      Expect noise from CDNs and software update hosts; feed reviewed domains into
+//              an allowlist. Increase baseline if retention allows.
+// Reference:   https://attack.mitre.org/techniques/T1071/001/
+// Reference:   https://attack.mitre.org/techniques/T1568/
+// ========================================================================================
+
+let lookback = 1d;
+let baseline = 14d;
+let known = DeviceNetworkEvents
+    | where Timestamp between (ago(baseline) .. ago(lookback))
+    | where isnotempty(RemoteUrl)
+    | distinct RemoteUrl;
+DeviceNetworkEvents
+| where Timestamp > ago(lookback)
+| where isnotempty(RemoteUrl) and RemoteIPType == "Public"
+| where InitiatingProcessFileName !in~ ("chrome.exe","msedge.exe","firefox.exe","brave.exe","opera.exe","iexplore.exe","vivaldi.exe")
+| join kind=leftanti known on RemoteUrl
+| summarize Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 5), Connections = count(), Processes = make_set(InitiatingProcessFileName, 10)
+    by RemoteUrl
+| where Devices <= 2
+| order by Connections desc

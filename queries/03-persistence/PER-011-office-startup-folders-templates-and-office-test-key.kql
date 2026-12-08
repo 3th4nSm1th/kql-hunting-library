@@ -1,0 +1,34 @@
+// ========================================================================================
+// ID:          PER-011
+// Title:       Office startup folders, templates and Office test key
+// Tactic:      Persistence
+// MITRE:       T1137.001, T1137.002, T1137.006
+// Platform:    Defender XDR
+// Tables:      DeviceFileEvents, DeviceRegistryEvents
+// Description: Files written to Word/Excel STARTUP and XLSTART, Normal.dotm, the AddIns
+//              folder or the Outlook VBA project by non-Office processes, plus creation of
+//              the Office test Perf key that loads a DLL whenever Office starts.
+// Tuning:      Approved add-in deployments will write to AddIns; exclude your deployment
+//              tool.
+// Reference:   https://attack.mitre.org/techniques/T1137/001/
+// Reference:   https://attack.mitre.org/techniques/T1137/002/
+// Reference:   https://attack.mitre.org/techniques/T1137/006/
+// ========================================================================================
+
+let lookback = 30d;
+union
+(
+    DeviceFileEvents
+    | where Timestamp > ago(lookback)
+    | where ActionType in ("FileCreated","FileModified","FileRenamed")
+    | where FolderPath matches regex @"(?i)\\Microsoft\\(Word|Excel)\\(STARTUP|XLSTART)\\|\\Microsoft\\Templates\\Normal\.dotm$|\\Microsoft\\AddIns\\|\\Microsoft\\Outlook\\VbaProject\.OTM$"
+    | where InitiatingProcessFileName !in~ ("winword.exe","excel.exe","powerpnt.exe","outlook.exe")
+    | project Timestamp, DeviceName, Signal = "File", Detail = FolderPath, InitiatingProcessFileName, InitiatingProcessAccountName
+),
+(
+    DeviceRegistryEvents
+    | where Timestamp > ago(lookback)
+    | where RegistryKey contains @"\Office test\Special\Perf"
+    | project Timestamp, DeviceName, Signal = "OfficeTestKey", Detail = strcat(RegistryKey, " = ", RegistryValueData), InitiatingProcessFileName, InitiatingProcessAccountName
+)
+| order by Timestamp desc

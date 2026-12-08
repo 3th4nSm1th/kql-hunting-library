@@ -1,0 +1,26 @@
+// ========================================================================================
+// ID:          C2-005
+// Title:       Named pipes used by C2 frameworks and remote exec tools
+// Tactic:      Command and Control
+// MITRE:       T1071, T1570
+// Platform:    Defender XDR
+// Tables:      DeviceEvents
+// Description: Pipe names matching Cobalt Strike defaults (msagent_, MSSE-*-server,
+//              postex_, status_), known Chromium-impersonating mojo pipes, Covenant, PoshC2
+//              and PsExec/RemCom/PAExec pipes.
+// Tuning:      Operators often change pipe names; this catches defaults and lazy operators,
+//              not everything.
+// Reference:   https://attack.mitre.org/techniques/T1071/
+// Reference:   https://attack.mitre.org/techniques/T1570/
+// ========================================================================================
+
+let lookback = 30d;
+DeviceEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "NamedPipeEvent"
+| extend AF = parse_json(AdditionalFields)
+| extend PipeName = tostring(AF.PipeName), PipeOperation = tostring(AF.FileOperation)
+| where PipeName matches regex @"(?i)\\(msagent_[0-9a-f]{2,}|MSSE-\d+-server|postex_[0-9a-f]{4}|postex_ssh_[0-9a-f]{4}|status_[0-9a-f]{2}$|mojo\.5688\.8052\.(183894939787088877|35780273329370473)|DserNamePipe\d*|isapi_http|isapi_dg2?|gruntsvc|Posh[a-z0-9]{8}|PSEXESVC|RemCom_communicaton|paexec|csexecsvc)"
+| summarize Events = count(), Pipes = make_set(PipeName, 20), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    by DeviceName, InitiatingProcessFileName, InitiatingProcessFolderPath
+| order by FirstSeen desc

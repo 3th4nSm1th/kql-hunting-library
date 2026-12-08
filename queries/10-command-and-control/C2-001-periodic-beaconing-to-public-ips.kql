@@ -1,0 +1,35 @@
+// ========================================================================================
+// ID:          C2-001
+// Title:       Periodic beaconing to public IPs
+// Tactic:      Command and Control
+// MITRE:       T1071.001, T1573
+// Platform:    Defender XDR
+// Tables:      DeviceNetworkEvents
+// Description: Process-to-destination pairs with 20 or more connections whose inter-
+//              connection intervals are highly regular (low standard deviation relative to
+//              the mean). Highlights implants that call home on a timer.
+// Tuning:      Telemetry agents, updaters and sync clients beacon by design. Tune
+//              maxJitterRatio (lower is stricter) and grow the exclusion list. Excluding
+//              svchost reduces noise but can hide injected beacons.
+// Reference:   https://attack.mitre.org/techniques/T1071/001/
+// Reference:   https://attack.mitre.org/techniques/T1573/
+// ========================================================================================
+
+let lookback = 1d;
+let minConnections = 20;
+let maxJitterRatio = 0.2;
+DeviceNetworkEvents
+| where Timestamp > ago(lookback)
+| where RemoteIPType == "Public" and ActionType == "ConnectionSuccess"
+| where InitiatingProcessFileName !in~ ("chrome.exe","msedge.exe","firefox.exe","teams.exe","ms-teams.exe","onedrive.exe","outlook.exe","MsSense.exe","SenseCncProxy.exe","MsMpEng.exe","svchost.exe","OfficeClickToRun.exe")
+| project Timestamp, DeviceId, DeviceName, InitiatingProcessFileName, RemoteIP, RemoteUrl, RemotePort
+| sort by DeviceId asc, InitiatingProcessFileName asc, RemoteIP asc, Timestamp asc
+| extend PrevTs = iff(DeviceId == prev(DeviceId) and InitiatingProcessFileName == prev(InitiatingProcessFileName) and RemoteIP == prev(RemoteIP), prev(Timestamp), datetime(null))
+| where isnotnull(PrevTs)
+| extend DeltaSec = datetime_diff("second", Timestamp, PrevTs)
+| summarize Connections = count(), AvgDeltaSec = avg(DeltaSec), StdDeltaSec = stdev(DeltaSec), Urls = make_set(RemoteUrl, 5), Ports = make_set(RemotePort, 5)
+    by DeviceName, InitiatingProcessFileName, RemoteIP
+| where Connections >= minConnections and AvgDeltaSec >= 30
+| extend JitterRatio = round(StdDeltaSec / AvgDeltaSec, 3)
+| where JitterRatio <= maxJitterRatio
+| order by JitterRatio asc, Connections desc

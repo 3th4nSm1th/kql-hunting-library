@@ -1,0 +1,26 @@
+// ========================================================================================
+// ID:          IMP-008
+// Title:       Ransomware-related alerts with evidence
+// Tactic:      Impact
+// MITRE:       T1486, T1490
+// Platform:    Defender XDR
+// Tables:      AlertInfo, AlertEvidence
+// Description: Alerts categorized as ransomware or with titles mentioning ransomware,
+//              encryption, shadow copies, backup deletion or human-operated activity,
+//              joined to the devices, accounts and files involved.
+// Tuning:      Use as a starting point for scoping; pivot to TRI-003 per affected device.
+// Reference:   https://attack.mitre.org/techniques/T1486/
+// Reference:   https://attack.mitre.org/techniques/T1490/
+// ========================================================================================
+
+let lookback = 30d;
+AlertInfo
+| where Timestamp > ago(lookback)
+| where Category =~ "Ransomware" or Title matches regex @"(?i)ransom|encrypt|shadow cop|backup.*delet|human-operated"
+| join kind=inner (
+    AlertEvidence
+    | where Timestamp > ago(lookback)
+    | summarize Devices = make_set(DeviceName, 20), Accounts = make_set(AccountName, 20), Files = make_set(FileName, 20) by AlertId
+    ) on AlertId
+| project Timestamp, AlertId, Title, Severity, Category, ServiceSource, DetectionSource, Devices, Accounts, Files
+| order by Timestamp desc

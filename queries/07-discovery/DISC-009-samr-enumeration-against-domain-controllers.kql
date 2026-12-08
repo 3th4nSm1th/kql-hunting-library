@@ -1,0 +1,23 @@
+// ========================================================================================
+// ID:          DISC-009
+// Title:       SAMR enumeration against domain controllers
+// Tactic:      Discovery
+// MITRE:       T1087.002, T1069.002
+// Platform:    Defender XDR (Defender for Identity)
+// Tables:      IdentityQueryEvents
+// Description: Sources issuing 20 or more SAMR queries in an hour, a footprint of net
+//              user/group /domain at scale, BloodHound session collection and similar
+//              tools.
+// Tuning:      Management servers and some identity tools perform routine SAMR lookups.
+// Reference:   https://attack.mitre.org/techniques/T1087/002/
+// Reference:   https://attack.mitre.org/techniques/T1069/002/
+// ========================================================================================
+
+let lookback = 7d;
+IdentityQueryEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "SAMR query"
+| summarize Queries = count(), QueryTypes = make_set(QueryType), Objects = make_set(QueryTarget, 25), DCs = make_set(DestinationDeviceName, 5)
+    by DeviceName, IPAddress, AccountName, bin(Timestamp, 1h)
+| where Queries >= 20
+| order by Queries desc

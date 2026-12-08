@@ -1,0 +1,31 @@
+// ========================================================================================
+// ID:          ID-010
+// Title:       MFA method registrations, highlighting users with risky sign-ins
+// Tactic:      Identity and Cloud (Entra ID / M365)
+// MITRE:       T1098.005, T1556.006
+// Platform:    Sentinel
+// Tables:      AuditLogs, SigninLogs
+// Description: Security info registrations and changes, joined to any medium or high risk
+//              sign-ins for the same user. Attackers register their own authenticator right
+//              after phishing a session.
+// Tuning:      Onboarding waves create many registrations; the join surfaces the ones that
+//              matter.
+// Reference:   https://attack.mitre.org/techniques/T1098/005/
+// Reference:   https://attack.mitre.org/techniques/T1556/006/
+// ========================================================================================
+
+let lookback = 7d;
+AuditLogs
+| where TimeGenerated > ago(lookback)
+| where OperationName in ("User registered security info","User changed default security info","Admin registered security info","User registered all required security info")
+| extend Actor = coalesce(tostring(InitiatedBy.user.userPrincipalName), tostring(InitiatedBy.app.displayName)),
+         TargetUser = tostring(TargetResources[0].userPrincipalName),
+         ActorIP = tostring(InitiatedBy.user.ipAddress)
+| join kind=leftouter (
+    SigninLogs
+    | where TimeGenerated > ago(lookback)
+    | where RiskLevelDuringSignIn in ("medium","high")
+    | summarize RiskySignIns = count(), RiskyIPs = make_set(IPAddress, 10) by TargetUser = UserPrincipalName
+    ) on TargetUser
+| project TimeGenerated, OperationName, Actor, TargetUser, ActorIP, ResultReason, RiskySignIns, RiskyIPs
+| order by RiskySignIns desc, TimeGenerated desc

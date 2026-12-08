@@ -1,0 +1,22 @@
+// ========================================================================================
+// ID:          CRED-003
+// Title:       SAM, SYSTEM and SECURITY hive extraction
+// Tactic:      Credential Access
+// MITRE:       T1003.002, T1003.004
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: reg save/export of the SAM, SYSTEM or SECURITY hives, esentutl copies of
+//              hive files and access to hives through volume shadow copy paths. These give
+//              local hashes and LSA secrets offline.
+// Tuning:      Some backup tools export hives; exclude by parent process if confirmed.
+// Reference:   https://attack.mitre.org/techniques/T1003/002/
+// Reference:   https://attack.mitre.org/techniques/T1003/004/
+// ========================================================================================
+
+let lookback = 30d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where ProcessCommandLine matches regex @"(?i)reg(\.exe)?\W*\s+(save|export)\s+\W?(HKLM|HKEY_LOCAL_MACHINE)\\(SAM|SYSTEM|SECURITY)\b"
+     or ProcessCommandLine matches regex @"(?i)esentutl.*/y.*\\config\\(SAM|SYSTEM|SECURITY)|HarddiskVolumeShadowCopy\d+\\windows\\system32\\config\\(SAM|SYSTEM|SECURITY)"
+| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+| order by Timestamp desc

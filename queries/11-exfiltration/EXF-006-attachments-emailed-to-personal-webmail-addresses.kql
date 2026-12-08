@@ -1,0 +1,30 @@
+// ========================================================================================
+// ID:          EXF-006
+// Title:       Attachments emailed to personal webmail addresses
+// Tactic:      Exfiltration
+// MITRE:       T1048.003, T1567
+// Platform:    Defender XDR
+// Tables:      EmailEvents, EmailAttachmentInfo
+// Description: Outbound messages with attachments sent to consumer email domains,
+//              summarized per sender with attachment names. Common in insider data theft.
+// Tuning:      Some users email themselves documents for convenience; focus on volume and
+//              sensitive file names.
+// Reference:   https://attack.mitre.org/techniques/T1048/003/
+// Reference:   https://attack.mitre.org/techniques/T1567/
+// ========================================================================================
+
+let lookback = 7d;
+let personal = dynamic(["gmail.com","googlemail.com","outlook.com","hotmail.com","live.com","msn.com","yahoo.com","icloud.com","me.com","aol.com","proton.me","protonmail.com","gmx.com","gmx.net","mail.com","yandex.com","zoho.com","tutanota.com"]);
+let attachmentNames = EmailAttachmentInfo
+    | where Timestamp > ago(lookback)
+    | summarize AttachmentNames = make_set(FileName, 20) by NetworkMessageId;
+EmailEvents
+| where Timestamp > ago(lookback)
+| where EmailDirection == "Outbound" and AttachmentCount > 0
+| extend RecipientDomain = tolower(tostring(split(RecipientEmailAddress, "@")[1]))
+| where RecipientDomain in (personal)
+| join kind=leftouter attachmentNames on NetworkMessageId
+| mv-expand AttachmentName = AttachmentNames to typeof(string)
+| summarize Messages = dcount(NetworkMessageId), Recipients = make_set(RecipientEmailAddress, 10), Subjects = make_set(Subject, 10), Attachments = make_set(AttachmentName, 50)
+    by SenderFromAddress
+| order by Messages desc

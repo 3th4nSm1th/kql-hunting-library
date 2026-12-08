@@ -1,0 +1,20 @@
+// ========================================================================================
+// ID:          IMP-006
+// Title:       Disk wiping and destructive commands
+// Tactic:      Impact
+// MITRE:       T1485, T1561
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: cipher /w free-space wiping, SDelete, quick formats, diskpart clean, Clear-
+//              Disk, Remove-Partition, Format-Volume and dd from zero or random sources.
+// Tuning:      Decommissioning scripts may use these; confirm against change tickets.
+// Reference:   https://attack.mitre.org/techniques/T1485/
+// Reference:   https://attack.mitre.org/techniques/T1561/
+// ========================================================================================
+
+let lookback = 30d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where ProcessCommandLine matches regex @"(?i)cipher(\.exe)?\W*\s+/w:|sdelete(64)?(\.exe)?\W*\s|format(\.com)?\W*\s+[a-z]:.*(/q|/y)|diskpart.*clean|Clear-Disk|Remove-Partition|Format-Volume|dd\s+if=/dev/(zero|urandom)"
+| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+| order by Timestamp desc

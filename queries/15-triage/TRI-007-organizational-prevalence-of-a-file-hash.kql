@@ -1,0 +1,23 @@
+// ========================================================================================
+// ID:          TRI-007
+// Title:       Organizational prevalence of a file hash
+// Tactic:      Triage and IR Utilities
+// MITRE:       N/A
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents, DeviceFileEvents, DeviceImageLoadEvents
+// Description: How many devices executed, wrote or loaded a given SHA256, with paths, names
+//              and first/last seen. Answers "how far did this spread?" during scoping.
+// Tuning:      Swap SHA256 for SHA1 if that is what your intel provides.
+// ========================================================================================
+
+let lookback = 30d;
+let targetSha256 = "<sha256>";
+union
+(DeviceProcessEvents | where SHA256 == targetSha256 | extend Signal = "Executed"),
+(DeviceFileEvents | where SHA256 == targetSha256 | extend Signal = strcat("File:", ActionType)),
+(DeviceImageLoadEvents | where SHA256 == targetSha256 | extend Signal = "ImageLoaded")
+| where Timestamp > ago(lookback)
+| summarize Events = count(), Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 50), Paths = make_set(FolderPath, 20), FileNames = make_set(FileName, 10),
+            FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    by Signal
+| order by Devices desc

@@ -1,0 +1,23 @@
+// ========================================================================================
+// ID:          EML-007
+// Title:       Users repeatedly clicking blocked URLs
+// Tactic:      Email Threats
+// MITRE:       T1204.001
+// Platform:    Defender XDR
+// Tables:      UrlClickEvents
+// Description: Users with two or more Safe Links blocked clicks in the window, including
+//              how many times they clicked through. Useful for targeted training and for
+//              spotting users under active targeting.
+// Tuning:      A single campaign can produce multiple clicks by one user; look at distinct
+//              URLs.
+// Reference:   https://attack.mitre.org/techniques/T1204/001/
+// ========================================================================================
+
+let lookback = 30d;
+UrlClickEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("ClickBlocked","ClickBlockedByTenantPolicy")
+| summarize BlockedClicks = count(), DistinctUrls = dcount(Url), Urls = make_set(Url, 10), ClickedThrough = countif(IsClickedThrough == true)
+    by AccountUpn
+| where BlockedClicks >= 2
+| order by BlockedClicks desc

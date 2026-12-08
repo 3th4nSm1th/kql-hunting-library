@@ -1,0 +1,26 @@
+// ========================================================================================
+// ID:          COL-002
+// Title:       Unusual MailItemsAccessed volume or cross-mailbox access
+// Tactic:      Collection
+// MITRE:       T1114.002
+// Platform:    Defender XDR
+// Tables:      CloudAppEvents
+// Description: Accounts or applications reading mail items from more than one mailbox, or
+//              over 1,000 access events in an hour. Associated with token theft and
+//              malicious OAuth apps bulk-reading mail.
+// Tuning:      Requires mailbox auditing with MailItemsAccessed (E5 or Audit Premium).
+//              Exclude journaling, archiving and eDiscovery service principals.
+// Reference:   https://attack.mitre.org/techniques/T1114/002/
+// ========================================================================================
+
+let lookback = 1d;
+CloudAppEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "MailItemsAccessed"
+| extend Raw = parse_json(RawEventData)
+| extend MailboxOwner = tostring(Raw.MailboxOwnerUPN), ClientAppId = tostring(Raw.ClientAppId)
+| summarize Events = count(), Mailboxes = dcount(MailboxOwner), MailboxSample = make_set(MailboxOwner, 20),
+            IPs = make_set(IPAddress, 10), Apps = make_set(ClientAppId, 10)
+    by AccountDisplayName, AccountObjectId, bin(Timestamp, 1h)
+| where Mailboxes > 1 or Events > 1000
+| order by Mailboxes desc, Events desc

@@ -1,0 +1,25 @@
+// ========================================================================================
+// ID:          PER-012
+// Title:       COM hijacking in the user hive
+// Tactic:      Persistence
+// MITRE:       T1546.015
+// Platform:    Defender XDR
+// Tables:      DeviceRegistryEvents
+// Description: InprocServer32, LocalServer32, TreatAs or ScriptletURL values written under
+//              HKCU CLSID keys, which override machine-wide COM registrations without admin
+//              rights.
+// Tuning:      OneDrive, Teams and other per-user apps register COM objects in HKCU;
+//              exclude their install paths in RegistryValueData.
+// Reference:   https://attack.mitre.org/techniques/T1546/015/
+// ========================================================================================
+
+let lookback = 7d;
+DeviceRegistryEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("RegistryValueSet","RegistryKeyCreated")
+| where RegistryKey startswith "HKEY_CURRENT_USER"
+| where RegistryKey matches regex @"(?i)\\Software\\Classes\\CLSID\\\{[0-9A-F-]+\}\\(InprocServer32|LocalServer32|TreatAs|ScriptletURL)"
+| where RegistryValueData !contains @"\Microsoft\OneDrive\" and RegistryValueData !contains @"\Microsoft\Teams\"
+| summarize Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 10), FirstSeen = min(Timestamp)
+    by RegistryKey, RegistryValueData, InitiatingProcessFileName
+| order by Devices asc

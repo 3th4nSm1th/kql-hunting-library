@@ -1,0 +1,24 @@
+// ========================================================================================
+// ID:          EXF-007
+// Title:       Anonymous and guest sharing links in SharePoint and OneDrive
+// Tactic:      Exfiltration
+// MITRE:       T1567, T1537
+// Platform:    Defender XDR
+// Tables:      CloudAppEvents
+// Description: Creation and use of Anyone (anonymous) links and sharing invitations sent to
+//              guests, grouped by user so bulk external sharing stands out.
+// Tuning:      Marketing and partner-facing teams share externally by design; look for
+//              volume spikes and sensitive sites.
+// Reference:   https://attack.mitre.org/techniques/T1567/
+// Reference:   https://attack.mitre.org/techniques/T1537/
+// ========================================================================================
+
+let lookback = 7d;
+CloudAppEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("AnonymousLinkCreated","AnonymousLinkUsed","SharingInvitationCreated")
+| extend Raw = parse_json(RawEventData)
+| where ActionType != "SharingInvitationCreated" or tostring(Raw.TargetUserOrGroupType) =~ "Guest"
+| summarize Events = count(), Files = make_set(ObjectName, 25), Sites = make_set(tostring(Raw.SiteUrl), 10), IPs = make_set(IPAddress, 10)
+    by AccountDisplayName, ActionType
+| order by Events desc

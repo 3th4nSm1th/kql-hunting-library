@@ -1,0 +1,235 @@
+#### ID: TRI-001
+Title: IOC sweep - file hashes across endpoint and email tables
+MITRE: N/A
+Platform: Defender XDR
+Tables: DeviceProcessEvents, DeviceFileEvents, DeviceImageLoadEvents, DeviceEvents, EmailAttachmentInfo
+Description: Paste SHA256, SHA1 or MD5 indicators into iocHashes to find every process, file write, image load, device event and email attachment that matches.
+Tuning: Advanced Hunting keeps 30 days of data; for older history, run the same logic in Sentinel against archived tables.
+----
+let lookback = 30d;
+let iocHashes = dynamic(["<sha256-sha1-or-md5>"]);
+union
+(DeviceProcessEvents | where Timestamp > ago(lookback) | where SHA256 in~ (iocHashes) or SHA1 in~ (iocHashes) or MD5 in~ (iocHashes) | extend Table = "DeviceProcessEvents"),
+(DeviceFileEvents | where Timestamp > ago(lookback) | where SHA256 in~ (iocHashes) or SHA1 in~ (iocHashes) or MD5 in~ (iocHashes) | extend Table = "DeviceFileEvents"),
+(DeviceImageLoadEvents | where Timestamp > ago(lookback) | where SHA256 in~ (iocHashes) or SHA1 in~ (iocHashes) or MD5 in~ (iocHashes) | extend Table = "DeviceImageLoadEvents"),
+(DeviceEvents | where Timestamp > ago(lookback) | where SHA256 in~ (iocHashes) or SHA1 in~ (iocHashes) or MD5 in~ (iocHashes) | extend Table = "DeviceEvents"),
+(EmailAttachmentInfo | where Timestamp > ago(lookback) | where SHA256 in~ (iocHashes) | extend Table = "EmailAttachmentInfo")
+| project Timestamp, Table, DeviceName, ActionType, FileName, FolderPath, SHA256, SHA1, AccountName, InitiatingProcessFileName, InitiatingProcessCommandLine, SenderFromAddress, RecipientEmailAddress
+| order by Timestamp desc
+
+#### ID: TRI-002
+Title: IOC sweep - IP addresses and domains
+MITRE: N/A
+Platform: Defender XDR
+Tables: DeviceNetworkEvents, DeviceEvents, DeviceLogonEvents, IdentityLogonEvents, CloudAppEvents, EmailUrlInfo, UrlClickEvents
+Description: Paste IPs and domains into the lists to search endpoint network connections, DNS lookups, device and identity logons, cloud app activity, email URLs and Safe Links clicks in one pass.
+Tuning: has_any matches whole domain terms, so example.com also matches sub.example.com.
+----
+let lookback = 30d;
+let iocIPs = dynamic(["203.0.113.10"]);
+let iocDomains = dynamic(["example-bad.com"]);
+union
+(DeviceNetworkEvents | where Timestamp > ago(lookback) | where RemoteIP in (iocIPs) or RemoteUrl has_any (iocDomains) | extend Table = "DeviceNetworkEvents", Indicator = coalesce(RemoteUrl, RemoteIP), Where = DeviceName, Who = InitiatingProcessAccountName, Process = InitiatingProcessFileName),
+(DeviceEvents | where Timestamp > ago(lookback) | where ActionType == "DnsQueryResponse" | extend Q = tostring(parse_json(AdditionalFields).DnsQueryString) | where Q has_any (iocDomains) | extend Table = "DnsQuery", Indicator = Q, Where = DeviceName, Who = InitiatingProcessAccountName, Process = InitiatingProcessFileName),
+(DeviceLogonEvents | where Timestamp > ago(lookback) | where RemoteIP in (iocIPs) | extend Table = "DeviceLogonEvents", Indicator = RemoteIP, Where = DeviceName, Who = AccountName, Process = InitiatingProcessFileName),
+(IdentityLogonEvents | where Timestamp > ago(lookback) | where IPAddress in (iocIPs) | extend Table = "IdentityLogonEvents", Indicator = IPAddress, Where = coalesce(DestinationDeviceName, Application), Who = AccountUpn, Process = Protocol),
+(CloudAppEvents | where Timestamp > ago(lookback) | where IPAddress in (iocIPs) | extend Table = "CloudAppEvents", Indicator = IPAddress, Where = Application, Who = AccountDisplayName, Process = ActionType),
+(EmailUrlInfo | where Timestamp > ago(lookback) | where UrlDomain has_any (iocDomains) | extend Table = "EmailUrlInfo", Indicator = Url, Where = NetworkMessageId, Who = "", Process = ""),
+(UrlClickEvents | where Timestamp > ago(lookback) | where Url has_any (iocDomains) | extend Table = "UrlClickEvents", Indicator = Url, Where = Workload, Who = AccountUpn, Process = ActionType)
+| project Timestamp, Table, Indicator, Where, Who, Process, ActionType
+| order by Timestamp desc
+
+#### ID: TRI-003
+Title: Device timeline across all endpoint tables
+MITRE: N/A
+Platform: Defender XDR
+Tables: DeviceProcessEvents, DeviceNetworkEvents, DeviceFileEvents, DeviceRegistryEvents, DeviceLogonEvents, DeviceImageLoadEvents, DeviceEvents
+Description: A single chronological timeline for one device and time window, with a normalized Object and Detail column per event. Set targetDevice, startTime and endTime.
+Tuning: Keep the window tight (a few hours); Advanced Hunting returns at most 100,000 rows. Drop DeviceImageLoadEvents if it floods the results.
+----
+let targetDevice = "HOSTNAME";
+let startTime = datetime(2026-01-01T00:00:00Z);
+let endTime = datetime(2026-01-01T06:00:00Z);
+union
+(DeviceProcessEvents | extend Table = "Process", Object = FileName, Detail = ProcessCommandLine),
+(DeviceNetworkEvents | extend Table = "Network", Object = InitiatingProcessFileName, Detail = strcat(RemoteIP, ":", RemotePort, " ", RemoteUrl)),
+(DeviceFileEvents | extend Table = "File", Object = FileName, Detail = FolderPath),
+(DeviceRegistryEvents | extend Table = "Registry", Object = RegistryValueName, Detail = strcat(RegistryKey, " = ", RegistryValueData)),
+(DeviceLogonEvents | extend Table = "Logon", Object = AccountName, Detail = strcat(LogonType, " from ", RemoteIP)),
+(DeviceImageLoadEvents | extend Table = "ImageLoad", Object = FileName, Detail = FolderPath),
+(DeviceEvents | extend Table = "Event", Object = FileName, Detail = tostring(AdditionalFields))
+| where Timestamp between (startTime .. endTime)
+| where DeviceName startswith targetDevice
+| extend Account = coalesce(AccountName, InitiatingProcessAccountName)
+| project Timestamp, Table, ActionType, Account, Object, Detail, InitiatingProcessFileName, InitiatingProcessCommandLine
+| order by Timestamp asc
+
+#### ID: TRI-004
+Title: User activity timeline across endpoint, identity, cloud and email
+MITRE: N/A
+Platform: Defender XDR
+Tables: DeviceProcessEvents, DeviceLogonEvents, IdentityLogonEvents, CloudAppEvents, EmailEvents, UrlClickEvents, AlertEvidence
+Description: Everything one user did or had happen to them across the XDR tables, normalized into Where and Detail columns. Set targetUser (sAMAccountName) and targetUpn.
+Tuning: For Entra sign-in detail in Sentinel, add a SigninLogs leg using TimeGenerated.
+----
+let lookback = 3d;
+let targetUser = "jdoe";
+let targetUpn = "jdoe@contoso.com";
+union
+(DeviceProcessEvents | where AccountName =~ targetUser | extend Table = "Process", Where = DeviceName, Detail = ProcessCommandLine),
+(DeviceLogonEvents | where AccountName =~ targetUser | extend Table = "DeviceLogon", Where = DeviceName, Detail = strcat(ActionType, " ", LogonType, " from ", RemoteIP)),
+(IdentityLogonEvents | where AccountUpn =~ targetUpn or AccountName =~ targetUser | extend Table = "IdentityLogon", Where = coalesce(DestinationDeviceName, Application), Detail = strcat(ActionType, " ", Protocol, " ", LogonType, " ", FailureReason, " from ", IPAddress)),
+(CloudAppEvents | where tostring(RawEventData.UserId) =~ targetUpn | extend Table = "CloudApp", Where = strcat(Application, " ", IPAddress), Detail = strcat(ActionType, " ", ObjectName)),
+(EmailEvents | where RecipientEmailAddress =~ targetUpn or SenderFromAddress =~ targetUpn | extend Table = "Email", Where = DeliveryLocation, Detail = strcat(EmailDirection, " | ", SenderFromAddress, " -> ", RecipientEmailAddress, " | ", Subject)),
+(UrlClickEvents | where AccountUpn =~ targetUpn | extend Table = "UrlClick", Where = IPAddress, Detail = strcat(ActionType, " ", Url)),
+(AlertEvidence | where AccountName =~ targetUser or AccountUpn =~ targetUpn | extend Table = "Alert", Where = DeviceName, Detail = Title)
+| where Timestamp > ago(lookback)
+| project Timestamp, Table, ActionType, Where, Detail
+| order by Timestamp asc
+
+#### ID: TRI-005
+Title: Process tree around a process of interest
+MITRE: N/A
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: Parent, target, children and grandchildren for one process, keyed on process ID plus creation time so reused PIDs do not mix. Set targetDevice, targetPid and a timestamp near the process start.
+Tuning: If the parent is missing, it started before the window; widen window.
+----
+let targetDevice = "HOSTNAME";
+let targetPid = 1234;
+let targetTime = datetime(2026-01-01T12:00:00Z);
+let window = 2h;
+let base = DeviceProcessEvents
+    | where Timestamp between ((targetTime - window) .. (targetTime + window))
+    | where DeviceName startswith targetDevice;
+let anchor = base
+    | where ProcessId == targetPid
+    | top 1 by abs(datetime_diff("second", Timestamp, targetTime)) asc;
+let tPid = toscalar(anchor | project ProcessId);
+let tCreated = toscalar(anchor | project ProcessCreationTime);
+let pPid = toscalar(anchor | project InitiatingProcessId);
+let pCreated = toscalar(anchor | project InitiatingProcessCreationTime);
+let children = base | where InitiatingProcessId == tPid and InitiatingProcessCreationTime == tCreated;
+union
+(base | where ProcessId == pPid and ProcessCreationTime == pCreated | extend Relation = "1-Parent"),
+(anchor | extend Relation = "2-Target"),
+(children | extend Relation = "3-Child"),
+(base
+ | join kind=inner (children | project ChildPid = ProcessId, ChildCreated = ProcessCreationTime) on $left.InitiatingProcessId == $right.ChildPid
+ | where InitiatingProcessCreationTime == ChildCreated
+ | extend Relation = "4-Grandchild")
+| project Relation, Timestamp, ProcessId, FileName, ProcessCommandLine, AccountName, InitiatingProcessId, InitiatingProcessFileName, SHA256
+| order by Relation asc, Timestamp asc
+
+#### ID: TRI-006
+Title: Binaries never seen before on a device
+MITRE: N/A
+Platform: Defender XDR
+Tables: DeviceProcessEvents, FileProfile
+Description: Executables that ran on the target device in the last day but not in the prior 30 days, enriched with global prevalence and signer. A fast way to spot what is new on a suspect host.
+Tuning: Patch Tuesday will add many signed Microsoft binaries; sort by GlobalPrevalence to skip them.
+----
+let targetDevice = "HOSTNAME";
+let lookback = 1d;
+let baseline = 30d;
+let known = DeviceProcessEvents
+    | where Timestamp between (ago(baseline) .. ago(lookback))
+    | where DeviceName startswith targetDevice
+    | distinct SHA1;
+DeviceProcessEvents
+| where Timestamp > ago(lookback) and DeviceName startswith targetDevice
+| join kind=leftanti known on SHA1
+| summarize Executions = count(), FirstSeen = min(Timestamp), Cmd = take_any(ProcessCommandLine), Parents = make_set(InitiatingProcessFileName, 5)
+    by FileName, FolderPath, SHA1
+| invoke FileProfile(SHA1, 1000)
+| project FirstSeen, FileName, FolderPath, SHA1, Executions, GlobalPrevalence, Signer, IsCertificateValid, Parents, Cmd
+| order by GlobalPrevalence asc
+
+#### ID: TRI-007
+Title: Organizational prevalence of a file hash
+MITRE: N/A
+Platform: Defender XDR
+Tables: DeviceProcessEvents, DeviceFileEvents, DeviceImageLoadEvents
+Description: How many devices executed, wrote or loaded a given SHA256, with paths, names and first/last seen. Answers "how far did this spread?" during scoping.
+Tuning: Swap SHA256 for SHA1 if that is what your intel provides.
+----
+let lookback = 30d;
+let targetSha256 = "<sha256>";
+union
+(DeviceProcessEvents | where SHA256 == targetSha256 | extend Signal = "Executed"),
+(DeviceFileEvents | where SHA256 == targetSha256 | extend Signal = strcat("File:", ActionType)),
+(DeviceImageLoadEvents | where SHA256 == targetSha256 | extend Signal = "ImageLoaded")
+| where Timestamp > ago(lookback)
+| summarize Events = count(), Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 50), Paths = make_set(FolderPath, 20), FileNames = make_set(FileName, 10),
+            FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    by Signal
+| order by Devices desc
+
+#### ID: TRI-008
+Title: All alerts and evidence for a device or user
+MITRE: N/A
+Platform: Defender XDR
+Tables: AlertInfo, AlertEvidence
+Description: Every alert in the last 30 days that involved the target device or account, with MITRE techniques and the full set of related devices, accounts, files, IPs and URLs from the evidence.
+Tuning: Set target to a hostname, sAMAccountName or UPN.
+----
+let lookback = 30d;
+let target = "HOSTNAME-or-user";
+AlertEvidence
+| where Timestamp > ago(lookback)
+| where DeviceName has target or AccountName =~ target or AccountUpn =~ target
+| distinct AlertId
+| join kind=inner (AlertInfo | where Timestamp > ago(lookback)) on AlertId
+| join kind=inner (
+    AlertEvidence
+    | where Timestamp > ago(lookback)
+    | summarize EntityTypes = make_set(EntityType), Devices = make_set(DeviceName, 10), Accounts = make_set(AccountName, 10), Files = make_set(FileName, 10),
+                IPs = make_set(RemoteIP, 10), Urls = make_set(RemoteUrl, 10)
+        by AlertId
+    ) on AlertId
+| project Timestamp, AlertId, Title, Severity, Category, ServiceSource, DetectionSource, AttackTechniques, EntityTypes, Devices, Accounts, Files, IPs, Urls
+| order by Timestamp desc
+
+#### ID: TRI-009
+Title: Antivirus detections that were not remediated
+MITRE: N/A
+Platform: Defender XDR
+Tables: DeviceEvents
+Description: Defender Antivirus detections where remediation did not succeed or was not recorded, including whether the threat was running when detected. These are live infections, not blocked ones.
+Tuning: Detections in archives or locked files often fail remediation; still verify the file is gone.
+----
+let lookback = 30d;
+DeviceEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "AntivirusDetection"
+| extend AF = parse_json(AdditionalFields)
+| extend ThreatName = tostring(AF.ThreatName), WasRemediated = tobool(AF.WasRemediated), WasExecuting = tobool(AF.WasExecutingWhileDetected)
+| where isnull(WasRemediated) or WasRemediated == false
+| summarize Detections = count(), Files = make_set(FolderPath, 10), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    by DeviceName, ThreatName, WasExecuting
+| order by WasExecuting desc, LastSeen desc
+
+#### ID: TRI-010
+Title: Newly observed processes talking to the internet
+MITRE: N/A
+Platform: Defender XDR
+Tables: DeviceNetworkEvents, FileProfile
+Description: Process hashes that made public connections in the last day but never in the prior two weeks, with destinations and global prevalence. Good for catching new implants and freshly installed shadow IT.
+Tuning: Software updates produce new hashes for known apps; filter on low GlobalPrevalence or missing signer.
+----
+let lookback = 1d;
+let baseline = 14d;
+let known = DeviceNetworkEvents
+    | where Timestamp between (ago(baseline) .. ago(lookback))
+    | where isnotempty(InitiatingProcessSHA1)
+    | distinct InitiatingProcessSHA1;
+DeviceNetworkEvents
+| where Timestamp > ago(lookback)
+| where RemoteIPType == "Public" and isnotempty(InitiatingProcessSHA1)
+| join kind=leftanti known on InitiatingProcessSHA1
+| extend Remote = iff(isnotempty(RemoteUrl), RemoteUrl, RemoteIP)
+| summarize Connections = count(), Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 10), Remotes = make_set(Remote, 20), Path = take_any(InitiatingProcessFolderPath)
+    by FileName = InitiatingProcessFileName, SHA1 = InitiatingProcessSHA1
+| invoke FileProfile(SHA1, 1000)
+| project FileName, SHA1, Path, Devices, Connections, GlobalPrevalence, Signer, IsCertificateValid, DeviceSample, Remotes
+| order by GlobalPrevalence asc

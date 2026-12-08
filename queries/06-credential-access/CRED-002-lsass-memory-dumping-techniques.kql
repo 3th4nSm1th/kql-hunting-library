@@ -1,0 +1,30 @@
+// ========================================================================================
+// ID:          CRED-002
+// Title:       LSASS memory dumping techniques
+// Tactic:      Credential Access
+// MITRE:       T1003.001
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents, DeviceFileEvents
+// Description: comsvcs MiniDump, ProcDump with full-memory switches, SQLDumper,
+//              RdrLeakDiag, Out-Minidump, nanodump and lsassy command lines, plus creation
+//              of .dmp files named after lsass or written by known dumping tools.
+// Tuning:      Crash dumps from WER are excluded by the initiating process filter.
+// Reference:   https://attack.mitre.org/techniques/T1003/001/
+// ========================================================================================
+
+let lookback = 30d;
+union
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where ProcessCommandLine matches regex @"(?i)comsvcs(\.dll)?\W*,?\s*(#\s*24|MiniDump)|procdump(64)?(\.exe)?\W*\s.*\s-m[amp]\s|sqldumper(\.exe)?\W*\s+\d+\s+0\s+0x01[01]0|rdrleakdiag.*/fullmemdmp|Out-Minidump|nanodump|lsassy|Get-Process\s+lsass|tttracer.*lsass|procdump.*lsass"
+    | project Timestamp, DeviceName, Signal = "DumpCommandLine", Detail = ProcessCommandLine, Account = AccountName, InitiatingProcessFileName
+),
+(
+    DeviceFileEvents
+    | where Timestamp > ago(lookback)
+    | where ActionType == "FileCreated" and FileName endswith ".dmp"
+    | where FileName contains "lsass" or InitiatingProcessFileName in~ ("rundll32.exe","procdump.exe","procdump64.exe","taskmgr.exe","powershell.exe","pwsh.exe","sqldumper.exe","rdrleakdiag.exe")
+    | project Timestamp, DeviceName, Signal = "DumpFileCreated", Detail = FolderPath, Account = InitiatingProcessAccountName, InitiatingProcessFileName
+)
+| order by Timestamp desc

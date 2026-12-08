@@ -1,0 +1,23 @@
+// ========================================================================================
+// ID:          ID-014
+// Title:       Domain federation and authentication changes
+// Tactic:      Identity and Cloud (Entra ID / M365)
+// MITRE:       T1484.002
+// Platform:    Sentinel
+// Tables:      AuditLogs
+// Description: Changes to domain federation settings, domain authentication type, new or
+//              verified domains and partner relationships. Adding a federated domain is a
+//              known path to forging tokens for any user (Golden SAML-style).
+// Tuning:      These are rare and should always map to a project or change ticket.
+// Reference:   https://attack.mitre.org/techniques/T1484/002/
+// ========================================================================================
+
+let lookback = 90d;
+AuditLogs
+| where TimeGenerated > ago(lookback)
+| where OperationName in ("Set federation settings on domain","Set domain authentication","Add unverified domain","Verify domain","Add verified domain","Update domain","Add partner to company","Remove partner from company")
+| extend Actor = coalesce(tostring(InitiatedBy.user.userPrincipalName), tostring(InitiatedBy.app.displayName)),
+         Target = tostring(TargetResources[0].displayName),
+         Changes = tostring(TargetResources[0].modifiedProperties)
+| project TimeGenerated, OperationName, Result, Actor, Target, Changes
+| order by TimeGenerated desc

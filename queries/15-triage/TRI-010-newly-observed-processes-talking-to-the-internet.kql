@@ -1,0 +1,30 @@
+// ========================================================================================
+// ID:          TRI-010
+// Title:       Newly observed processes talking to the internet
+// Tactic:      Triage and IR Utilities
+// MITRE:       N/A
+// Platform:    Defender XDR
+// Tables:      DeviceNetworkEvents, FileProfile
+// Description: Process hashes that made public connections in the last day but never in the
+//              prior two weeks, with destinations and global prevalence. Good for catching
+//              new implants and freshly installed shadow IT.
+// Tuning:      Software updates produce new hashes for known apps; filter on low
+//              GlobalPrevalence or missing signer.
+// ========================================================================================
+
+let lookback = 1d;
+let baseline = 14d;
+let known = DeviceNetworkEvents
+    | where Timestamp between (ago(baseline) .. ago(lookback))
+    | where isnotempty(InitiatingProcessSHA1)
+    | distinct InitiatingProcessSHA1;
+DeviceNetworkEvents
+| where Timestamp > ago(lookback)
+| where RemoteIPType == "Public" and isnotempty(InitiatingProcessSHA1)
+| join kind=leftanti known on InitiatingProcessSHA1
+| extend Remote = iff(isnotempty(RemoteUrl), RemoteUrl, RemoteIP)
+| summarize Connections = count(), Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 10), Remotes = make_set(Remote, 20), Path = take_any(InitiatingProcessFolderPath)
+    by FileName = InitiatingProcessFileName, SHA1 = InitiatingProcessSHA1
+| invoke FileProfile(SHA1, 1000)
+| project FileName, SHA1, Path, Devices, Connections, GlobalPrevalence, Signer, IsCertificateValid, DeviceSample, Remotes
+| order by GlobalPrevalence asc

@@ -1,0 +1,21 @@
+// ========================================================================================
+// ID:          COL-008
+// Title:       Mailbox export requests
+// Tactic:      Collection
+// MITRE:       T1114.002
+// Platform:    Defender XDR
+// Tables:      CloudAppEvents
+// Description: New-MailboxExportRequest and related cmdlets that export a mailbox to PST, a
+//              direct method of bulk email theft by privileged accounts.
+// Tuning:      Very rare in most tenants; every hit should map to an approved request.
+// Reference:   https://attack.mitre.org/techniques/T1114/002/
+// ========================================================================================
+
+let lookback = 90d;
+CloudAppEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("New-MailboxExportRequest","Set-MailboxExportRequest","New-ManagementRoleAssignment")
+| extend Params = tostring(parse_json(RawEventData).Parameters)
+| where ActionType != "New-ManagementRoleAssignment" or Params has "Mailbox Import Export"
+| project Timestamp, AccountDisplayName, ActionType, ObjectName, Params, IPAddress
+| order by Timestamp desc

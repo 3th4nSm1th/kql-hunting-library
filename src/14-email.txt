@@ -1,0 +1,145 @@
+#### ID: EML-001
+Title: Phish or malware still sitting in mailboxes
+MITRE: T1566
+Platform: Defender XDR
+Tables: EmailEvents, EmailPostDeliveryEvents
+Description: Inbound messages Defender flagged as phish or malware that were delivered to the inbox, junk or on-premises and were never successfully remediated afterwards.
+Tuning: Use the NetworkMessageId values to bulk soft-delete from Explorer or Advanced Hunting actions.
+----
+let lookback = 7d;
+let remediated = EmailPostDeliveryEvents
+    | where Timestamp > ago(lookback)
+    | where ActionResult == "Success"
+    | distinct NetworkMessageId, RecipientEmailAddress;
+EmailEvents
+| where Timestamp > ago(lookback)
+| where EmailDirection == "Inbound"
+| where ThreatTypes has_any ("Phish","Malware")
+| where DeliveryLocation in ("Inbox/folder","Junk folder","On-premises/external")
+| join kind=leftanti remediated on NetworkMessageId, RecipientEmailAddress
+| project Timestamp, RecipientEmailAddress, SenderFromAddress, Subject, ThreatTypes, DetectionMethods, DeliveryLocation, NetworkMessageId
+| order by Timestamp desc
+
+#### ID: EML-002
+Title: Same subject sent from many rotating senders
+MITRE: T1566
+Platform: Defender XDR
+Tables: EmailEvents
+Description: Subjects sent by five or more distinct senders to ten or more recipients in a day, with at least one delivery. Phishing kits rotate sender addresses to dodge reputation blocks while reusing the lure.
+Tuning: Automated notifications (for example "Your invoice is ready") from SaaS platforms will cluster; exclude by sender domain.
+----
+let lookback = 1d;
+EmailEvents
+| where Timestamp > ago(lookback)
+| where EmailDirection == "Inbound"
+| summarize Recipients = dcount(RecipientEmailAddress), Senders = dcount(SenderFromAddress), SenderSample = make_set(SenderFromAddress, 10),
+            Delivered = countif(DeliveryAction == "Delivered"), Threats = make_set(ThreatTypes, 5)
+    by Subject
+| where Senders >= 5 and Recipients >= 10 and Delivered > 0
+| order by Senders desc
+
+#### ID: EML-003
+Title: QR code URLs in delivered mail
+MITRE: T1566.002
+Platform: Defender XDR
+Tables: EmailUrlInfo, EmailEvents
+Description: URLs that Defender extracted from QR codes in delivered messages. Quishing moves the click to a phone, outside endpoint and proxy controls.
+Tuning: Requires the UrlLocation field in EmailUrlInfo. Event invitations and signatures sometimes contain QR codes; review the domains.
+----
+let lookback = 7d;
+EmailUrlInfo
+| where Timestamp > ago(lookback)
+| where UrlLocation == "QRCode"
+| join kind=inner (
+    EmailEvents
+    | where Timestamp > ago(lookback)
+    | where EmailDirection == "Inbound" and DeliveryAction == "Delivered"
+    | project NetworkMessageId, RecipientEmailAddress, SenderFromAddress, Subject, ThreatTypes, DeliveryLocation
+    ) on NetworkMessageId
+| summarize Recipients = dcount(RecipientEmailAddress), RecipientSample = make_set(RecipientEmailAddress, 20), Subjects = make_set(Subject, 5)
+    by UrlDomain, Url, SenderFromAddress
+| order by Recipients desc
+
+#### ID: EML-004
+Title: Internal mailboxes sending malicious mail
+MITRE: T1534, T1078
+Platform: Defender XDR
+Tables: EmailEvents
+Description: Internal senders whose intra-org or outbound messages were flagged with any threat type. A compromised mailbox is often used to phish colleagues and partners.
+Tuning: Forwarded phish reported by users to a shared mailbox can show here; exclude your phish-report address.
+----
+let lookback = 7d;
+EmailEvents
+| where Timestamp > ago(lookback)
+| where EmailDirection in ("Intra-org","Outbound")
+| where isnotempty(ThreatTypes)
+| summarize Messages = count(), Recipients = dcount(RecipientEmailAddress), Subjects = make_set(Subject, 10), Threats = make_set(ThreatTypes, 5), Directions = make_set(EmailDirection)
+    by SenderFromAddress
+| order by Recipients desc
+
+#### ID: EML-005
+Title: Executive display-name impersonation
+MITRE: T1656, T1566
+Platform: Defender XDR
+Tables: EmailEvents
+Description: Inbound messages whose display name matches a VIP but whose sender domain is not one of your domains. The core pattern of CEO-fraud BEC.
+Tuning: Populate vips with executive and finance approver names, and orgDomains with all accepted domains.
+----
+let lookback = 30d;
+let vips = dynamic(["Jane Doe","John Smith"]);
+let orgDomains = dynamic(["contoso.com"]);
+EmailEvents
+| where Timestamp > ago(lookback)
+| where EmailDirection == "Inbound"
+| where SenderDisplayName has_any (vips)
+| where SenderFromDomain !in~ (orgDomains)
+| project Timestamp, SenderDisplayName, SenderFromAddress, SenderMailFromAddress, RecipientEmailAddress, Subject, DeliveryAction, DeliveryLocation, ThreatTypes
+| order by Timestamp desc
+
+#### ID: EML-006
+Title: Email attachments later written or executed on endpoints
+MITRE: T1204.002, T1566.001
+Platform: Defender XDR
+Tables: EmailAttachmentInfo, DeviceFileEvents, DeviceProcessEvents
+Description: Attachment hashes from the last week that appear on endpoints as written files or executed processes, linking the email delivery to host activity. Executed rows are the priority.
+Tuning: Documents opened from Outlook are routinely written to the cache folder; FileWritten rows are context, Executed rows are action items.
+----
+let lookback = 7d;
+let attachments = EmailAttachmentInfo
+    | where Timestamp > ago(lookback)
+    | where isnotempty(SHA256)
+    | project EmailTime = Timestamp, SHA256, AttachmentName = FileName, SenderFromAddress, RecipientEmailAddress;
+let hashes = attachments | distinct SHA256;
+union
+(
+    DeviceFileEvents
+    | where Timestamp > ago(lookback)
+    | where SHA256 in (hashes)
+    | join kind=inner attachments on SHA256
+    | project Timestamp, DeviceName, Signal = "FileWritten", FileName, FolderPath, AttachmentName, SenderFromAddress, RecipientEmailAddress, EmailTime
+),
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where SHA256 in (hashes)
+    | join kind=inner attachments on SHA256
+    | project Timestamp, DeviceName, Signal = "Executed", FileName, FolderPath, AttachmentName, SenderFromAddress, RecipientEmailAddress, EmailTime
+)
+| order by Signal asc, Timestamp desc
+
+#### ID: EML-007
+Title: Users repeatedly clicking blocked URLs
+MITRE: T1204.001
+Platform: Defender XDR
+Tables: UrlClickEvents
+Description: Users with two or more Safe Links blocked clicks in the window, including how many times they clicked through. Useful for targeted training and for spotting users under active targeting.
+Tuning: A single campaign can produce multiple clicks by one user; look at distinct URLs.
+----
+let lookback = 30d;
+UrlClickEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("ClickBlocked","ClickBlockedByTenantPolicy")
+| summarize BlockedClicks = count(), DistinctUrls = dcount(Url), Urls = make_set(Url, 10), ClickedThrough = countif(IsClickedThrough == true)
+    by AccountUpn
+| where BlockedClicks >= 2
+| order by BlockedClicks desc

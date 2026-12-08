@@ -1,0 +1,31 @@
+// ========================================================================================
+// ID:          IA-010
+// Title:       First-time sender domains mailing many users
+// Tactic:      Initial Access
+// MITRE:       T1566, T1598
+// Platform:    Defender XDR
+// Tables:      EmailEvents
+// Description: Sender domains with no inbound mail in the prior 30 days that delivered to
+//              five or more recipients in the last day. New infrastructure blasting the
+//              organization is a common phishing pattern.
+// Tuning:      Raise the recipient threshold for large tenants. Newsletter and marketing
+//              platforms will appear; exclude by domain once reviewed.
+// Reference:   https://attack.mitre.org/techniques/T1566/
+// Reference:   https://attack.mitre.org/techniques/T1598/
+// ========================================================================================
+
+let lookback = 1d;
+let baseline = 30d;
+let known = EmailEvents
+    | where Timestamp between (ago(baseline) .. ago(lookback))
+    | where EmailDirection == "Inbound"
+    | distinct SenderFromDomain;
+EmailEvents
+| where Timestamp > ago(lookback)
+| where EmailDirection == "Inbound" and DeliveryAction == "Delivered"
+| join kind=leftanti known on SenderFromDomain
+| summarize Recipients = dcount(RecipientEmailAddress), Messages = count(), Subjects = make_set(Subject, 5),
+            WithUrls = countif(UrlCount > 0), WithAttachments = countif(AttachmentCount > 0)
+    by SenderFromDomain, SenderFromAddress
+| where Recipients >= 5
+| order by Recipients desc

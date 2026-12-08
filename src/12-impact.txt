@@ -1,0 +1,135 @@
+#### ID: IMP-001
+Title: Volume shadow copy deletion or resizing
+MITRE: T1490
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: vssadmin delete shadows or resize shadowstorage, wmic shadowcopy delete, PowerShell Win32_ShadowCopy removal and diskshadow deletes. Almost always a ransomware precursor.
+Tuning: Backup products occasionally delete their own shadows through VSS APIs rather than these commands, so hits here are high fidelity.
+----
+let lookback = 30d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where ProcessCommandLine matches regex @"(?i)vssadmin(\.exe)?\W*\s+(delete\s+shadows|resize\s+shadowstorage)|wmic(\.exe)?\W*\s+shadowcopy\s+delete|Win32_ShadowCopy.*(Delete|Remove-)|Get-CimInstance\s+Win32_ShadowCopy.*Remove-CimInstance|diskshadow.*delete\s+shadows"
+| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName, InitiatingProcessCommandLine
+| order by Timestamp desc
+
+#### ID: IMP-002
+Title: Backup catalog deletion and recovery disabled
+MITRE: T1490
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: bcdedit disabling recovery or ignoring boot failures, wbadmin deleting catalogs or backups, reagentc /disable and Disable-ComputerRestore.
+Tuning: Imaging and kiosk builds may disable recovery once; repeated or user-context executions are suspicious.
+----
+let lookback = 30d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where ProcessCommandLine matches regex @"(?i)bcdedit(\.exe)?\W*.*(recoveryenabled\s+(no|off)|bootstatuspolicy\s+ignoreallfailures|safeboot)|wbadmin(\.exe)?\W*\s+delete\s+(catalog|systemstatebackup|backup)|reagentc(\.exe)?\W*\s+/disable|Disable-ComputerRestore"
+| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+| order by Timestamp desc
+
+#### ID: IMP-003
+Title: Mass file renames with extension changes (encryption)
+MITRE: T1486
+Platform: Defender XDR
+Tables: DeviceFileEvents
+Description: A single process renaming 100 or more files across ten or more folders within five minutes where the file extension changes, the classic on-disk footprint of ransomware encryption.
+Tuning: Sync clients and photo or media tools can bulk-rename; check NewExtensions for a single unfamiliar extension.
+----
+let lookback = 1d;
+DeviceFileEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "FileRenamed"
+| extend NewExt = tolower(tostring(split(FileName, ".")[-1])), OldExt = tolower(tostring(split(PreviousFileName, ".")[-1]))
+| where NewExt != OldExt
+| summarize Renames = count(), Folders = dcount(tostring(parse_path(FolderPath).DirectoryPath)), NewExtensions = make_set(NewExt, 10), Sample = make_set(FileName, 10)
+    by DeviceName, InitiatingProcessFileName, InitiatingProcessSHA1, InitiatingProcessAccountName, bin(Timestamp, 5m)
+| where Renames >= 100 and Folders >= 10
+| order by Renames desc
+
+#### ID: IMP-004
+Title: Ransom note drops across many folders
+MITRE: T1486, T1491
+Platform: Defender XDR
+Tables: DeviceFileEvents
+Description: The same note-like file name (README, DECRYPT, RESTORE, HOW_TO, RECOVER and similar, as TXT/HTML/HTA) created in twenty or more folders within fifteen minutes.
+Tuning: Software that drops README files into many install folders is rare; review the initiating process.
+----
+let lookback = 7d;
+DeviceFileEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "FileCreated"
+| where FileName matches regex @"(?i)(readme|read_me|decrypt|restore|recover|how_to|howto|instruction|help_?me|ransom|unlock|files?_back|!!!).*\.(txt|html?|hta|rtf|url)$"
+| summarize Folders = dcount(tostring(parse_path(FolderPath).DirectoryPath)), Sample = make_set(FolderPath, 10)
+    by DeviceName, FileName, InitiatingProcessFileName, bin(Timestamp, 15m)
+| where Folders >= 20
+| order by Folders desc
+
+#### ID: IMP-005
+Title: Bulk stopping of backup, database and security services
+MITRE: T1489, T1562.001
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: Three or more stop, disable or kill commands within ten minutes targeting SQL, Exchange, Veeam and other backup products, VSS, hypervisor services or security agents. Ransomware does this to release file locks and blind defenses before encryption.
+Tuning: Patch windows and backup jobs may stop SQL or VSS; look for the breadth of services hit.
+----
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where ProcessCommandLine matches regex @"(?i)(net1?(\.exe)?\W*\s+stop|sc(\.exe)?\W*\s+(stop|config\s+\S+\s+start=\s*disabled)|taskkill(\.exe)?\W*\s+.*/im|Stop-Service|Set-Service.*-StartupType\s+Disabled).*(sql|veeam|backup|vss|sophos|msexchange|oracle|mysql|postgres|acronis|bacula|arcserve|commvault|wbengine|memtas|mepocs|sentinel|defender|vmms|vmware|hyper-v)"
+| summarize Commands = count(), CommandSample = make_set(ProcessCommandLine, 25), Start = min(Timestamp), End = max(Timestamp)
+    by DeviceName, AccountName, InitiatingProcessFileName, bin(Timestamp, 10m)
+| where Commands >= 3
+| order by Commands desc
+
+#### ID: IMP-006
+Title: Disk wiping and destructive commands
+MITRE: T1485, T1561
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: cipher /w free-space wiping, SDelete, quick formats, diskpart clean, Clear-Disk, Remove-Partition, Format-Volume and dd from zero or random sources.
+Tuning: Decommissioning scripts may use these; confirm against change tickets.
+----
+let lookback = 30d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where ProcessCommandLine matches regex @"(?i)cipher(\.exe)?\W*\s+/w:|sdelete(64)?(\.exe)?\W*\s|format(\.com)?\W*\s+[a-z]:.*(/q|/y)|diskpart.*clean|Clear-Disk|Remove-Partition|Format-Volume|dd\s+if=/dev/(zero|urandom)"
+| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+| order by Timestamp desc
+
+#### ID: IMP-007
+Title: Bulk password changes, disables or deletions in Active Directory
+MITRE: T1531
+Platform: Defender XDR (Defender for Identity)
+Tables: IdentityDirectoryEvents
+Description: A single actor changing passwords, disabling or deleting ten or more accounts in an hour. Attackers lock out defenders during ransomware deployment.
+Tuning: Identity lifecycle tools and offboarding scripts do this; exclude their service accounts.
+----
+let lookback = 7d;
+IdentityDirectoryEvents
+| where Timestamp > ago(lookback)
+| where ActionType has_any ("Password changed","Password reset","disabled","deleted")
+| summarize Changes = count(), Targets = dcount(TargetAccountUpn), TargetSample = make_set(TargetAccountUpn, 25), Actions = make_set(ActionType)
+    by AccountName, AccountUpn, bin(Timestamp, 1h)
+| where Targets >= 10
+| order by Targets desc
+
+#### ID: IMP-008
+Title: Ransomware-related alerts with evidence
+MITRE: T1486, T1490
+Platform: Defender XDR
+Tables: AlertInfo, AlertEvidence
+Description: Alerts categorized as ransomware or with titles mentioning ransomware, encryption, shadow copies, backup deletion or human-operated activity, joined to the devices, accounts and files involved.
+Tuning: Use as a starting point for scoping; pivot to TRI-003 per affected device.
+----
+let lookback = 30d;
+AlertInfo
+| where Timestamp > ago(lookback)
+| where Category =~ "Ransomware" or Title matches regex @"(?i)ransom|encrypt|shadow cop|backup.*delet|human-operated"
+| join kind=inner (
+    AlertEvidence
+    | where Timestamp > ago(lookback)
+    | summarize Devices = make_set(DeviceName, 20), Accounts = make_set(AccountName, 20), Files = make_set(FileName, 20) by AlertId
+    ) on AlertId
+| project Timestamp, AlertId, Title, Severity, Category, ServiceSource, DetectionSource, Devices, Accounts, Files
+| order by Timestamp desc

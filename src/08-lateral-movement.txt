@@ -1,0 +1,195 @@
+#### ID: LAT-001
+Title: PsExec and remote service execution
+MITRE: T1569.002, T1021.002
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: PsExec, PAExec, RemCom and CSExec clients and services, plus services.exe spawning shells with loopback admin share redirection, COMSPEC or batch-file echoes typical of Impacket smbexec and similar tools.
+Tuning: Sanctioned admin use of PsExec should come from known jump hosts and admin accounts.
+----
+let lookback = 7d;
+union
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where InitiatingProcessFileName in~ ("psexesvc.exe","paexec.exe","remcomsvc.exe","csexecsvc.exe")
+         or FileName in~ ("psexesvc.exe","paexec.exe","remcomsvc.exe","csexecsvc.exe")
+         or ProcessVersionInfoOriginalFileName =~ "psexesvc.exe"
+    | project Timestamp, DeviceName, Signal = "RemoteServiceTool", AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+),
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where InitiatingProcessFileName =~ "services.exe"
+    | where FileName in~ ("cmd.exe","powershell.exe","pwsh.exe","rundll32.exe","mshta.exe")
+    | where ProcessCommandLine matches regex @"(?i)\\\\127\.0\.0\.1\\|__output|%COMSPEC%|echo\s+.+>\s*\S+\.bat|\\ADMIN\$\\|\\C\$\\"
+    | project Timestamp, DeviceName, Signal = "ServiceSpawnedShell", AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+),
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where FileName in~ ("psexec.exe","psexec64.exe","paexec.exe") or ProcessCommandLine matches regex @"(?i)psexec(64)?(\.exe)?\W*\s+.*\\\\"
+    | project Timestamp, DeviceName, Signal = "PsExecClient", AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+)
+| order by Timestamp desc
+
+#### ID: LAT-002
+Title: Remote WMI execution (including Impacket wmiexec)
+MITRE: T1047, T1021
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: Shells spawned by wmiprvse.exe, with a flag for the exact wmiexec output-redirection pattern to the loopback ADMIN$ share.
+Tuning: SCCM and monitoring agents spawn processes through WMI; filter on ImpacketPattern first, then review the rest by account.
+----
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where InitiatingProcessFileName =~ "wmiprvse.exe"
+| where FileName in~ ("cmd.exe","powershell.exe","pwsh.exe","mshta.exe","rundll32.exe")
+| extend ImpacketPattern = ProcessCommandLine matches regex @"(?i)cmd(\.exe)?\s+/Q\s+/c\s+.*1>\s*\\\\127\.0\.0\.1\\ADMIN\$\\__\d+"
+| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine, ImpacketPattern
+| order by ImpacketPattern desc, Timestamp desc
+
+#### ID: LAT-003
+Title: WinRM and PowerShell remoting sessions
+MITRE: T1021.006
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: Processes launched under wsmprovhost.exe (the WinRM plugin host), which indicates an inbound PowerShell remoting session, grouped by device, account and child.
+Tuning: Normal on servers managed with PowerShell remoting; unusual on workstations or from non-admin accounts.
+----
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where InitiatingProcessFileName =~ "wsmprovhost.exe"
+| summarize Executions = count(), Commands = make_set(ProcessCommandLine, 25), FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    by DeviceName, AccountName, FileName
+| order by Executions desc
+
+#### ID: LAT-004
+Title: Accounts using RDP across many hosts
+MITRE: T1021.001
+Platform: Defender XDR
+Tables: DeviceLogonEvents
+Description: Accounts with successful RemoteInteractive logons on three or more devices in the window, with source IPs. Useful for spotting RDP hopping by compromised accounts.
+Tuning: Server admins and helpdesk staff are expected; compare against their usual host set.
+----
+let lookback = 7d;
+DeviceLogonEvents
+| where Timestamp > ago(lookback)
+| where LogonType == "RemoteInteractive" and ActionType == "LogonSuccess"
+| summarize Devices = dcount(DeviceName), DeviceSample = make_set(DeviceName, 25), SourceIPs = make_set(RemoteIP, 25),
+            FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    by AccountDomain, AccountName
+| where Devices >= 3
+| order by Devices desc
+
+#### ID: LAT-005
+Title: Single account authenticating to many devices over the network
+MITRE: T1021.002, T1078
+Platform: Defender XDR
+Tables: DeviceLogonEvents
+Description: Non-machine user accounts with successful network logons on ten or more devices within an hour, including how many of those were with local admin rights. Typical of credential reuse, PsExec sweeps and ransomware deployment.
+Tuning: Vulnerability scanner, backup and deployment service accounts must be excluded.
+----
+let lookback = 1d;
+DeviceLogonEvents
+| where Timestamp > ago(lookback)
+| where LogonType == "Network" and ActionType == "LogonSuccess"
+| where AccountName !endswith "$" and AccountSid !in ("S-1-5-18","S-1-5-19","S-1-5-20")
+| where isnotempty(RemoteIP) and RemoteIPType != "Loopback"
+| summarize Devices = dcount(DeviceName), DeviceSample = make_set(DeviceName, 25), Sources = make_set(RemoteIP, 10),
+            LocalAdminOn = dcountif(DeviceName, IsLocalAdmin == true)
+    by AccountDomain, AccountName, bin(Timestamp, 1h)
+| where Devices >= 10
+| order by Devices desc
+
+#### ID: LAT-006
+Title: Remote execution via schtasks, sc, reg, at and PowerShell remoting
+MITRE: T1053.005, T1569.002, T1021.006
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: Command lines that create tasks or services, modify the registry or open PowerShell sessions on another host.
+Tuning: Admin scripting from jump hosts is normal; focus on workstations as the source.
+----
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where ProcessCommandLine matches regex @"(?i)schtasks(\.exe)?\W*\s+.*/create.*\s/s\s+\S+|schtasks(\.exe)?\W*\s+.*\s/s\s+\S+.*/create|sc(\.exe)?\W*\s+\\\\\S+\s+(create|config|start)|reg(\.exe)?\W*\s+(add|query|save)\s+\\\\\S+|\bat(\.exe)?\W*\s+\\\\|Invoke-Command\s+.*-ComputerName|Enter-PSSession\s+.*-ComputerName|New-PSSession"
+| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+| order by Timestamp desc
+
+#### ID: LAT-007
+Title: Executables and scripts written to hosts over SMB
+MITRE: T1570, T1021.002
+Platform: Defender XDR
+Tables: DeviceFileEvents
+Description: Executable, DLL, script and driver files written to devices by a remote SMB client, grouped by the source IP and account so tool staging across many hosts stands out.
+Tuning: Software deployment servers copy executables to many hosts; exclude their IPs.
+----
+let lookback = 7d;
+DeviceFileEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("FileCreated","FileModified")
+| where isnotempty(RequestSourceIP) or RequestProtocol =~ "SMB"
+| where FileName matches regex @"(?i)\.(exe|dll|ps1|bat|cmd|vbs|js|hta|scr|sys)$"
+| summarize FileCount = count(), TargetDevices = dcount(DeviceName), DeviceSample = make_set(DeviceName, 10), Files = make_set(FolderPath, 25)
+    by RequestSourceIP, RequestAccountDomain, RequestAccountName
+| order by TargetDevices desc
+
+#### ID: LAT-008
+Title: DCOM lateral movement
+MITRE: T1021.003
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: Shells and script hosts spawned by DCOM-activated MMC20.Application, Excel or Outlook automation, or ShellBrowserWindow (explorer /factory). These are common fileless lateral movement methods.
+Tuning: Office automation by internal apps may spawn helpers; shells under mmc -Embedding are rarely legitimate.
+----
+let lookback = 30d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where (InitiatingProcessFileName =~ "mmc.exe" and InitiatingProcessCommandLine has "-Embedding")
+     or (InitiatingProcessFileName in~ ("excel.exe","outlook.exe") and InitiatingProcessCommandLine has "/automation")
+     or (InitiatingProcessFileName =~ "explorer.exe" and InitiatingProcessCommandLine contains "/factory,{")
+| where FileName in~ ("cmd.exe","powershell.exe","pwsh.exe","mshta.exe","rundll32.exe","regsvr32.exe","wscript.exe","cscript.exe")
+| project Timestamp, DeviceName, AccountName, InitiatingProcessFileName, InitiatingProcessCommandLine, FileName, ProcessCommandLine
+| order by Timestamp desc
+
+#### ID: LAT-009
+Title: Pass-the-hash style logons (logon type 9 via seclogo)
+MITRE: T1550.002
+Platform: Sentinel
+Tables: SecurityEvent
+Description: Event 4624 logon type 9 (NewCredentials) through the seclogo logon process with Negotiate, the signature left by Mimikatz sekurlsa::pth and similar tools.
+Tuning: runas /netonly creates the same event; confirm whether the user actually used runas.
+----
+let lookback = 7d;
+SecurityEvent
+| where TimeGenerated > ago(lookback)
+| where EventID == 4624
+| where LogonType == 9 and LogonProcessName has "seclogo" and AuthenticationPackageName =~ "Negotiate"
+| project TimeGenerated, Computer, SubjectUserName, TargetUserName, TargetOutboundUserName, TargetOutboundDomainName, ProcessName, IpAddress
+| order by TimeGenerated desc
+
+#### ID: LAT-010
+Title: RDP enablement and session hijacking
+MITRE: T1021.001, T1563.002
+Platform: Defender XDR
+Tables: DeviceProcessEvents, DeviceRegistryEvents
+Description: tscon session hijacking, Restricted Admin RDP, SharpRDP, firewall changes opening RDP, and registry writes setting fDenyTSConnections to 0 to turn RDP on.
+Tuning: Enabling RDP through GPO will show as svchost or gpsvc writes; command-line enablement on workstations is more suspicious.
+----
+let lookback = 30d;
+union
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where ProcessCommandLine matches regex @"(?i)tscon(\.exe)?\W*\s+\d+\s+/dest:|mstsc(\.exe)?\W*.*/restrictedadmin|SharpRDP|fDenyTSConnections|Enable-NetFirewallRule.*Remote Desktop|netsh.*firewall.*(3389|remote desktop)"
+    | project Timestamp, DeviceName, Signal = "CommandLine", Detail = ProcessCommandLine, Account = AccountName, InitiatingProcessFileName
+),
+(
+    DeviceRegistryEvents
+    | where Timestamp > ago(lookback)
+    | where RegistryKey matches regex @"(?i)\\Control\\Terminal Server$" and RegistryValueName =~ "fDenyTSConnections" and RegistryValueData == "0"
+    | project Timestamp, DeviceName, Signal = "RdpEnabledRegistry", Detail = RegistryKey, Account = InitiatingProcessAccountName, InitiatingProcessFileName
+)
+| order by Timestamp desc

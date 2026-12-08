@@ -1,0 +1,22 @@
+// ========================================================================================
+// ID:          LAT-006
+// Title:       Remote execution via schtasks, sc, reg, at and PowerShell remoting
+// Tactic:      Lateral Movement
+// MITRE:       T1053.005, T1569.002, T1021.006
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: Command lines that create tasks or services, modify the registry or open
+//              PowerShell sessions on another host.
+// Tuning:      Admin scripting from jump hosts is normal; focus on workstations as the
+//              source.
+// Reference:   https://attack.mitre.org/techniques/T1053/005/
+// Reference:   https://attack.mitre.org/techniques/T1569/002/
+// Reference:   https://attack.mitre.org/techniques/T1021/006/
+// ========================================================================================
+
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where ProcessCommandLine matches regex @"(?i)schtasks(\.exe)?\W*\s+.*/create.*\s/s\s+\S+|schtasks(\.exe)?\W*\s+.*\s/s\s+\S+.*/create|sc(\.exe)?\W*\s+\\\\\S+\s+(create|config|start)|reg(\.exe)?\W*\s+(add|query|save)\s+\\\\\S+|\bat(\.exe)?\W*\s+\\\\|Invoke-Command\s+.*-ComputerName|Enter-PSSession\s+.*-ComputerName|New-PSSession"
+| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+| order by Timestamp desc

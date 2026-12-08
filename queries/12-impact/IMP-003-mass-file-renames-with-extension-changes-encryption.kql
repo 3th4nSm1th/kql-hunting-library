@@ -1,0 +1,25 @@
+// ========================================================================================
+// ID:          IMP-003
+// Title:       Mass file renames with extension changes (encryption)
+// Tactic:      Impact
+// MITRE:       T1486
+// Platform:    Defender XDR
+// Tables:      DeviceFileEvents
+// Description: A single process renaming 100 or more files across ten or more folders
+//              within five minutes where the file extension changes, the classic on-disk
+//              footprint of ransomware encryption.
+// Tuning:      Sync clients and photo or media tools can bulk-rename; check NewExtensions
+//              for a single unfamiliar extension.
+// Reference:   https://attack.mitre.org/techniques/T1486/
+// ========================================================================================
+
+let lookback = 1d;
+DeviceFileEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "FileRenamed"
+| extend NewExt = tolower(tostring(split(FileName, ".")[-1])), OldExt = tolower(tostring(split(PreviousFileName, ".")[-1]))
+| where NewExt != OldExt
+| summarize Renames = count(), Folders = dcount(tostring(parse_path(FolderPath).DirectoryPath)), NewExtensions = make_set(NewExt, 10), Sample = make_set(FileName, 10)
+    by DeviceName, InitiatingProcessFileName, InitiatingProcessSHA1, InitiatingProcessAccountName, bin(Timestamp, 5m)
+| where Renames >= 100 and Folders >= 10
+| order by Renames desc

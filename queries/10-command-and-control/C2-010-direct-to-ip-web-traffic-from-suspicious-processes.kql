@@ -1,0 +1,25 @@
+// ========================================================================================
+// ID:          C2-010
+// Title:       Direct-to-IP web traffic from suspicious processes
+// Tactic:      Command and Control
+// MITRE:       T1071.001
+// Platform:    Defender XDR
+// Tables:      DeviceNetworkEvents
+// Description: Successful HTTP/HTTPS-port connections to public IPs with no hostname, made
+//              by script hosts, LOLBins, common Cobalt Strike spawn-to processes (dllhost,
+//              werfault, gpupdate, searchprotocolhost) or binaries in user-writable paths.
+// Tuning:      Some processes resolve names outside MDE visibility; treat this as a lead
+//              list and enrich IPs with threat intel.
+// Reference:   https://attack.mitre.org/techniques/T1071/001/
+// ========================================================================================
+
+let lookback = 7d;
+DeviceNetworkEvents
+| where Timestamp > ago(lookback)
+| where RemoteIPType == "Public" and ActionType == "ConnectionSuccess"
+| where RemotePort in (80, 443, 8080, 8443) and isempty(RemoteUrl)
+| where InitiatingProcessFileName in~ ("powershell.exe","pwsh.exe","rundll32.exe","regsvr32.exe","mshta.exe","wscript.exe","cscript.exe","cmd.exe","msbuild.exe","installutil.exe","certutil.exe","bitsadmin.exe","curl.exe","wmic.exe","dllhost.exe","werfault.exe","notepad.exe","searchprotocolhost.exe","gpupdate.exe","spoolsv.exe","lsass.exe")
+     or InitiatingProcessFolderPath matches regex @"(?i)\\(AppData|Temp|Users\\Public|ProgramData|Downloads)\\"
+| summarize Connections = count(), Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 10), IPs = make_set(RemoteIP, 25), FirstSeen = min(Timestamp)
+    by InitiatingProcessFileName, InitiatingProcessFolderPath
+| order by Devices asc

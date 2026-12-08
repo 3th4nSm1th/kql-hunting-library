@@ -1,0 +1,22 @@
+// ========================================================================================
+// ID:          DISC-002
+// Title:       Domain trust and domain controller discovery
+// Tactic:      Discovery
+// MITRE:       T1482, T1018
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: nltest trust and DC listing, Get-ADTrust/Get-DomainTrust, .NET
+//              GetCurrentDomain calls, dsquery for servers or trusts, and net view/group
+//              /domain. Seen in almost every ransomware precursor playbook.
+// Tuning:      Domain-join and troubleshooting scripts may call nltest /dsgetdc; the others
+//              are uncommon on user endpoints.
+// Reference:   https://attack.mitre.org/techniques/T1482/
+// Reference:   https://attack.mitre.org/techniques/T1018/
+// ========================================================================================
+
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where ProcessCommandLine matches regex @"(?i)nltest(\.exe)?\W*\s+/(domain_trusts|dclist|dsgetdc|all_trusts|trusted_domains|parentdomain)|Get-ADTrust|Get-DomainTrust|Get-NetDomainTrust|Get-ForestTrust|DirectoryServices\.ActiveDirectory\.(Domain|Forest)\]::GetCurrent|dsquery\s+(server|\*.*trustedDomain)|net1?\s+(view|group)\s+/domain"
+| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+| order by Timestamp desc

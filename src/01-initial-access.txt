@@ -1,0 +1,215 @@
+#### ID: IA-001
+Title: Risky attachment types delivered to inboxes
+MITRE: T1566.001
+Platform: Defender XDR
+Tables: EmailAttachmentInfo, EmailEvents
+Description: Inbound messages delivered to a mailbox carrying container, script, shortcut, OneNote, HTML/SVG or macro-enabled attachments often used for initial access. Grouped by sender and file so campaigns stand out.
+Tuning: Trim the extension list to what your mail filter does not already block. Exclude known business senders that legitimately send archives.
+----
+let lookback = 7d;
+let riskyExt = dynamic(["iso","img","vhd","vhdx","lnk","hta","js","jse","vbs","vbe","wsf","wsh","one","svg","html","htm","xll","docm","xlsm","pptm","msi","exe","scr","cab","zip","7z","rar"]);
+EmailAttachmentInfo
+| where Timestamp > ago(lookback)
+| extend Ext = tolower(tostring(split(FileName, ".")[-1]))
+| where Ext in (riskyExt)
+| join kind=inner (
+    EmailEvents
+    | where Timestamp > ago(lookback)
+    | where EmailDirection == "Inbound" and DeliveryAction == "Delivered"
+    | project NetworkMessageId, RecipientEmailAddress, Subject, DeliveryLocation, ThreatTypes
+    ) on NetworkMessageId, RecipientEmailAddress
+| summarize Recipients = dcount(RecipientEmailAddress), RecipientSample = make_set(RecipientEmailAddress, 20),
+            Subjects = make_set(Subject, 5), Locations = make_set(DeliveryLocation),
+            FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    by SenderFromAddress, FileName, Ext, SHA256
+| order by Recipients desc
+
+#### ID: IA-002
+Title: Users clicking through Safe Links warnings
+MITRE: T1566.002, T1204.001
+Platform: Defender XDR
+Tables: UrlClickEvents, EmailEvents
+Description: Clicks where the user was shown a Safe Links warning page and chose to continue anyway, enriched with the originating email sender and subject.
+Tuning: Repeat offenders are good candidates for targeted awareness training. Workload values include Email, Teams and Office apps.
+----
+let lookback = 7d;
+UrlClickEvents
+| where Timestamp > ago(lookback)
+| where IsClickedThrough == true
+| project Timestamp, AccountUpn, Url, ActionType, Workload, IPAddress, NetworkMessageId
+| join kind=leftouter (
+    EmailEvents
+    | where Timestamp > ago(lookback)
+    | summarize take_any(SenderFromAddress, Subject, ThreatTypes) by NetworkMessageId
+    ) on NetworkMessageId
+| project Timestamp, AccountUpn, Url, ActionType, Workload, IPAddress, SenderFromAddress, Subject, ThreatTypes
+| order by Timestamp desc
+
+#### ID: IA-003
+Title: Clicks on links in emails later removed by ZAP
+MITRE: T1566.002, T1204.001
+Platform: Defender XDR
+Tables: UrlClickEvents, EmailPostDeliveryEvents
+Description: Users who clicked a link in a message before Zero-hour Auto Purge pulled it. These users interacted with confirmed phish or malware and should be triaged for credential entry or downloads.
+Tuning: Pair with sign-in logs for the same user shortly after the click time to look for token or password theft.
+----
+let lookback = 7d;
+let zapped = EmailPostDeliveryEvents
+    | where Timestamp > ago(lookback)
+    | where ActionType has "ZAP"
+    | distinct NetworkMessageId, ZapAction = ActionType, ActionResult;
+UrlClickEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "ClickAllowed" or IsClickedThrough == true
+| join kind=inner zapped on NetworkMessageId
+| project ClickTime = Timestamp, AccountUpn, Url, ClickAction = ActionType, ZapAction, ActionResult, IPAddress, NetworkMessageId
+| order by ClickTime desc
+
+#### ID: IA-004
+Title: Executables downloaded from the web and run within an hour
+MITRE: T1204.002, T1105
+Platform: Defender XDR
+Tables: DeviceFileEvents, DeviceProcessEvents
+Description: PE files written with a Mark-of-the-Web origin URL that were then executed on the same device within one hour. Surfaces drive-by downloads and lure-driven execution.
+Tuning: Exclude software distribution domains you trust (vendor update sites, internal repos). Scripts executed by script hosts will not match on hash; see EXE-008 for those.
+----
+let lookback = 3d;
+let downloads = DeviceFileEvents
+    | where Timestamp > ago(lookback)
+    | where ActionType == "FileCreated" and isnotempty(FileOriginUrl)
+    | where FileName matches regex @"(?i)\.(exe|scr|com|pif|msi)$"
+    | project DownloadTime = Timestamp, DeviceId, SHA256, DlFileName = FileName, DlFolderPath = FolderPath,
+              FileOriginUrl, FileOriginReferrerUrl, DownloadedBy = InitiatingProcessFileName;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| join kind=inner downloads on DeviceId, SHA256
+| where Timestamp between (DownloadTime .. (DownloadTime + 1h))
+| project DownloadTime, ExecTime = Timestamp, DeviceName, AccountName, FileName, FolderPath, ProcessCommandLine,
+          FileOriginUrl, FileOriginReferrerUrl, DownloadedBy, SHA256
+| order by ExecTime desc
+
+#### ID: IA-005
+Title: Execution from mounted ISO, IMG or VHD containers
+MITRE: T1553.005, T1204.002
+Platform: Defender XDR
+Tables: DeviceProcessEvents, DeviceFileEvents
+Description: Processes launched from a non-system drive letter by Explorer or a script host, a common pattern when users double-click payloads inside mounted disk images that bypass Mark-of-the-Web. Rows with ContainerFiles populated are the strongest leads.
+Tuning: Exclude mapped network drives and approved installer media. Removable USB execution will also appear here.
+----
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where FolderPath matches regex @"^[D-Zd-z]:\\"
+| where InitiatingProcessFileName in~ ("explorer.exe","cmd.exe","wscript.exe","cscript.exe","rundll32.exe")
+| where FileName matches regex @"(?i)\.(exe|scr|com|pif|bat|cmd)$"
+     or ProcessCommandLine matches regex @"(?i)[D-Z]:\\\S+\.(lnk|js|vbs|hta|dll)"
+| join kind=leftouter (
+    DeviceFileEvents
+    | where Timestamp > ago(lookback)
+    | where FileName matches regex @"(?i)\.(iso|img|vhd|vhdx)$"
+    | summarize ContainerFiles = make_set(FileName, 10) by DeviceId
+    ) on DeviceId
+| extend HasContainer = array_length(ContainerFiles) > 0
+| project Timestamp, DeviceName, AccountName, FolderPath, ProcessCommandLine, InitiatingProcessFileName, HasContainer, ContainerFiles
+| order by HasContainer desc, Timestamp desc
+
+#### ID: IA-006
+Title: Internet-facing management ports accepting connections
+MITRE: T1133, T1190
+Platform: Defender XDR
+Tables: DeviceNetworkEvents
+Description: Endpoints that accepted inbound connections from public IP addresses on remote administration ports such as RDP, SMB, SSH, WinRM and VNC. These are exposed attack surface and frequent brute-force targets.
+Tuning: Expected for approved jump hosts and DMZ servers; document and exclude those devices.
+----
+let lookback = 7d;
+let mgmtPorts = dynamic([22, 23, 135, 139, 445, 3389, 5900, 5985, 5986]);
+DeviceNetworkEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "InboundConnectionAccepted"
+| where RemoteIPType == "Public"
+| where LocalPort in (mgmtPorts)
+| summarize Connections = count(), SourceIPs = dcount(RemoteIP), SampleIPs = make_set(RemoteIP, 25),
+            FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    by DeviceName, LocalPort, InitiatingProcessFileName
+| order by SourceIPs desc
+
+#### ID: IA-007
+Title: Successful device logons from public IP addresses
+MITRE: T1078, T1133
+Platform: Defender XDR
+Tables: DeviceLogonEvents
+Description: Successful interactive, RDP or network logons where the remote address is a public IP. Outside of sanctioned remote access, this often indicates exposed services or compromised credentials.
+Tuning: VPN concentrators that preserve client IPs will create expected results; add their ranges to an exclusion list.
+----
+let lookback = 7d;
+DeviceLogonEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "LogonSuccess"
+| where RemoteIPType == "Public"
+| summarize Logons = count(), Devices = make_set(DeviceName, 20), LogonTypes = make_set(LogonType),
+            FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    by AccountDomain, AccountName, RemoteIP
+| order by Logons desc
+
+#### ID: IA-008
+Title: Web server processes spawning shells (web shell activity)
+MITRE: T1190, T1505.003
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: IIS, Apache, Tomcat, Exchange and other web server processes launching command interpreters or recon tools. A classic sign of a web shell or exploited public-facing application.
+Tuning: Some management agents legitimately shell out from w3wp; baseline per application pool using InitiatingProcessCommandLine.
+----
+let lookback = 7d;
+let webServers = dynamic(["w3wp.exe","httpd.exe","nginx.exe","php-cgi.exe","php.exe","tomcat.exe","tomcat8.exe","tomcat9.exe","tomcat10.exe","UMWorkerProcess.exe","beasvc.exe","coldfusion.exe","jboss.exe"]);
+let shells = dynamic(["cmd.exe","powershell.exe","pwsh.exe","whoami.exe","net.exe","net1.exe","certutil.exe","bitsadmin.exe","nltest.exe","rundll32.exe","regsvr32.exe","mshta.exe","wscript.exe","cscript.exe","curl.exe","systeminfo.exe","tasklist.exe","ipconfig.exe","quser.exe","hostname.exe"]);
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where InitiatingProcessFileName in~ (webServers)
+     or (InitiatingProcessFileName =~ "java.exe" and InitiatingProcessCommandLine has_any ("tomcat","catalina","jboss","weblogic","confluence","jira","bitbucket"))
+| where FileName in~ (shells)
+| project Timestamp, DeviceName, AccountName, InitiatingProcessFileName, InitiatingProcessCommandLine, FileName, ProcessCommandLine
+| order by Timestamp desc
+
+#### ID: IA-009
+Title: Delivered inbound mail failing DMARC or composite auth
+MITRE: T1566, T1656
+Platform: Defender XDR
+Tables: EmailEvents
+Description: Inbound messages that reached a mailbox even though DMARC or Microsoft composite authentication failed. Often spoofing or lookalike-infrastructure phishing that slipped through.
+Tuning: Third-party senders with broken SPF/DKIM generate noise; fix their records or exclude by SenderMailFromDomain.
+----
+let lookback = 7d;
+EmailEvents
+| where Timestamp > ago(lookback)
+| where EmailDirection == "Inbound" and DeliveryAction == "Delivered"
+| extend Auth = parse_json(AuthenticationDetails)
+| extend SPF = tostring(Auth.SPF), DKIM = tostring(Auth.DKIM), DMARC = tostring(Auth.DMARC), CompAuth = tostring(Auth.CompAuth)
+| where DMARC =~ "fail" or CompAuth =~ "fail"
+| summarize Messages = count(), Recipients = dcount(RecipientEmailAddress), Subjects = make_set(Subject, 5),
+            Locations = make_set(DeliveryLocation)
+    by SenderFromDomain, SenderMailFromDomain, SPF, DKIM, DMARC, CompAuth
+| order by Recipients desc
+
+#### ID: IA-010
+Title: First-time sender domains mailing many users
+MITRE: T1566, T1598
+Platform: Defender XDR
+Tables: EmailEvents
+Description: Sender domains with no inbound mail in the prior 30 days that delivered to five or more recipients in the last day. New infrastructure blasting the organization is a common phishing pattern.
+Tuning: Raise the recipient threshold for large tenants. Newsletter and marketing platforms will appear; exclude by domain once reviewed.
+----
+let lookback = 1d;
+let baseline = 30d;
+let known = EmailEvents
+    | where Timestamp between (ago(baseline) .. ago(lookback))
+    | where EmailDirection == "Inbound"
+    | distinct SenderFromDomain;
+EmailEvents
+| where Timestamp > ago(lookback)
+| where EmailDirection == "Inbound" and DeliveryAction == "Delivered"
+| join kind=leftanti known on SenderFromDomain
+| summarize Recipients = dcount(RecipientEmailAddress), Messages = count(), Subjects = make_set(Subject, 5),
+            WithUrls = countif(UrlCount > 0), WithAttachments = countif(AttachmentCount > 0)
+    by SenderFromDomain, SenderFromAddress
+| where Recipients >= 5
+| order by Recipients desc

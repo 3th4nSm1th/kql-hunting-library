@@ -1,0 +1,25 @@
+// ========================================================================================
+// ID:          IA-007
+// Title:       Successful device logons from public IP addresses
+// Tactic:      Initial Access
+// MITRE:       T1078, T1133
+// Platform:    Defender XDR
+// Tables:      DeviceLogonEvents
+// Description: Successful interactive, RDP or network logons where the remote address is a
+//              public IP. Outside of sanctioned remote access, this often indicates exposed
+//              services or compromised credentials.
+// Tuning:      VPN concentrators that preserve client IPs will create expected results; add
+//              their ranges to an exclusion list.
+// Reference:   https://attack.mitre.org/techniques/T1078/
+// Reference:   https://attack.mitre.org/techniques/T1133/
+// ========================================================================================
+
+let lookback = 7d;
+DeviceLogonEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "LogonSuccess"
+| where RemoteIPType == "Public"
+| summarize Logons = count(), Devices = make_set(DeviceName, 20), LogonTypes = make_set(LogonType),
+            FirstSeen = min(Timestamp), LastSeen = max(Timestamp)
+    by AccountDomain, AccountName, RemoteIP
+| order by Logons desc

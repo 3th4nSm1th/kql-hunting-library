@@ -1,0 +1,25 @@
+// ========================================================================================
+// ID:          LAT-007
+// Title:       Executables and scripts written to hosts over SMB
+// Tactic:      Lateral Movement
+// MITRE:       T1570, T1021.002
+// Platform:    Defender XDR
+// Tables:      DeviceFileEvents
+// Description: Executable, DLL, script and driver files written to devices by a remote SMB
+//              client, grouped by the source IP and account so tool staging across many
+//              hosts stands out.
+// Tuning:      Software deployment servers copy executables to many hosts; exclude their
+//              IPs.
+// Reference:   https://attack.mitre.org/techniques/T1570/
+// Reference:   https://attack.mitre.org/techniques/T1021/002/
+// ========================================================================================
+
+let lookback = 7d;
+DeviceFileEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("FileCreated","FileModified")
+| where isnotempty(RequestSourceIP) or RequestProtocol =~ "SMB"
+| where FileName matches regex @"(?i)\.(exe|dll|ps1|bat|cmd|vbs|js|hta|scr|sys)$"
+| summarize FileCount = count(), TargetDevices = dcount(DeviceName), DeviceSample = make_set(DeviceName, 10), Files = make_set(FolderPath, 25)
+    by RequestSourceIP, RequestAccountDomain, RequestAccountName
+| order by TargetDevices desc

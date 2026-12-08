@@ -1,0 +1,24 @@
+// ========================================================================================
+// ID:          EXE-013
+// Title:       Command-line file downloaders
+// Tactic:      Execution
+// MITRE:       T1105
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: certutil urlcache, BITSAdmin transfers, curl writing to disk and PowerShell
+//              file download methods. Frequently the second stage after initial execution.
+// Tuning:      curl -o is common for admins and developers; prioritize downloads into Temp,
+//              Public or ProgramData and unusual parent processes.
+// Reference:   https://attack.mitre.org/techniques/T1105/
+// ========================================================================================
+
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where (FileName =~ "certutil.exe" and ProcessCommandLine matches regex @"(?i)urlcache|verifyctl")
+     or (FileName =~ "bitsadmin.exe" and ProcessCommandLine matches regex @"(?i)/transfer|/addfile|/download")
+     or (FileName =~ "curl.exe" and ProcessCommandLine matches regex @"(?i)\s(-o|-O|--output|--remote-name)\b")
+     or (FileName in~ ("powershell.exe","pwsh.exe") and ProcessCommandLine matches regex @"(?i)Start-BitsTransfer|DownloadFile|-OutFile")
+| extend Url = extract(@"(?i)(https?://[^\s\x22']+)", 1, ProcessCommandLine)
+| project Timestamp, DeviceName, AccountName, FileName, Url, ProcessCommandLine, InitiatingProcessFileName
+| order by Timestamp desc

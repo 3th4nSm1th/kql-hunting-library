@@ -1,0 +1,27 @@
+// ========================================================================================
+// ID:          IA-009
+// Title:       Delivered inbound mail failing DMARC or composite auth
+// Tactic:      Initial Access
+// MITRE:       T1566, T1656
+// Platform:    Defender XDR
+// Tables:      EmailEvents
+// Description: Inbound messages that reached a mailbox even though DMARC or Microsoft
+//              composite authentication failed. Often spoofing or lookalike-infrastructure
+//              phishing that slipped through.
+// Tuning:      Third-party senders with broken SPF/DKIM generate noise; fix their records
+//              or exclude by SenderMailFromDomain.
+// Reference:   https://attack.mitre.org/techniques/T1566/
+// Reference:   https://attack.mitre.org/techniques/T1656/
+// ========================================================================================
+
+let lookback = 7d;
+EmailEvents
+| where Timestamp > ago(lookback)
+| where EmailDirection == "Inbound" and DeliveryAction == "Delivered"
+| extend Auth = parse_json(AuthenticationDetails)
+| extend SPF = tostring(Auth.SPF), DKIM = tostring(Auth.DKIM), DMARC = tostring(Auth.DMARC), CompAuth = tostring(Auth.CompAuth)
+| where DMARC =~ "fail" or CompAuth =~ "fail"
+| summarize Messages = count(), Recipients = dcount(RecipientEmailAddress), Subjects = make_set(Subject, 5),
+            Locations = make_set(DeliveryLocation)
+    by SenderFromDomain, SenderMailFromDomain, SPF, DKIM, DMARC, CompAuth
+| order by Recipients desc

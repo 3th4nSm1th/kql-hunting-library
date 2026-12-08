@@ -1,0 +1,25 @@
+// ========================================================================================
+// ID:          DISC-006
+// Title:       Internal network scanning
+// Tactic:      Discovery
+// MITRE:       T1046
+// Platform:    Defender XDR
+// Tables:      DeviceNetworkEvents
+// Description: A single process on one device connecting to 50 or more internal IPs or 25
+//              or more distinct ports within fifteen minutes. Catches port scanners, worm-
+//              like spread and SMB/RDP sweeps.
+// Tuning:      Vulnerability scanners, monitoring servers and SCCM will hit; exclude them
+//              by DeviceName.
+// Reference:   https://attack.mitre.org/techniques/T1046/
+// ========================================================================================
+
+let lookback = 1d;
+DeviceNetworkEvents
+| where Timestamp > ago(lookback)
+| where RemoteIPType == "Private"
+| where ActionType in ("ConnectionSuccess","ConnectionFailed","ConnectionAttempt")
+| summarize Targets = dcount(RemoteIP), Ports = dcount(RemotePort), PortSample = make_set(RemotePort, 30),
+            Failed = countif(ActionType == "ConnectionFailed"), Total = count()
+    by DeviceName, InitiatingProcessFileName, bin(Timestamp, 15m)
+| where Targets >= 50 or Ports >= 25
+| order by Targets desc

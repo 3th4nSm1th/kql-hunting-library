@@ -1,0 +1,23 @@
+// ========================================================================================
+// ID:          EXE-006
+// Title:       Regsvr32 scriptlet and remote COM execution (Squiblydoo)
+// Tactic:      Execution
+// MITRE:       T1218.010
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: regsvr32 loading scriptlets via /i: with URLs or scrobj.dll, registering
+//              files from user-writable folders or with non-DLL extensions, or launched by
+//              Office and script hosts.
+// Tuning:      Software installers register DLLs from Program Files; those are excluded by
+//              the path logic.
+// Reference:   https://attack.mitre.org/techniques/T1218/010/
+// ========================================================================================
+
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where FileName =~ "regsvr32.exe" or ProcessVersionInfoOriginalFileName =~ "REGSVR32.EXE"
+| where ProcessCommandLine matches regex @"(?i)/i:\s*\S*(https?://|scrobj)|scrobj\.dll|\\(AppData|Temp|Users\\Public|ProgramData|Downloads)\\|\.(txt|dat|png|jpg|tmp|sct)\b"
+     or InitiatingProcessFileName in~ ("winword.exe","excel.exe","powerpnt.exe","outlook.exe","wscript.exe","cscript.exe","mshta.exe")
+| project Timestamp, DeviceName, AccountName, ProcessCommandLine, InitiatingProcessFileName, InitiatingProcessCommandLine
+| order by Timestamp desc

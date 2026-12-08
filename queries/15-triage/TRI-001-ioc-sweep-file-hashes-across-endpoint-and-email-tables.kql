@@ -1,0 +1,24 @@
+// ========================================================================================
+// ID:          TRI-001
+// Title:       IOC sweep - file hashes across endpoint and email tables
+// Tactic:      Triage and IR Utilities
+// MITRE:       N/A
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents, DeviceFileEvents, DeviceImageLoadEvents, DeviceEvents,
+//              EmailAttachmentInfo
+// Description: Paste SHA256, SHA1 or MD5 indicators into iocHashes to find every process,
+//              file write, image load, device event and email attachment that matches.
+// Tuning:      Advanced Hunting keeps 30 days of data; for older history, run the same
+//              logic in Sentinel against archived tables.
+// ========================================================================================
+
+let lookback = 30d;
+let iocHashes = dynamic(["<sha256-sha1-or-md5>"]);
+union
+(DeviceProcessEvents | where Timestamp > ago(lookback) | where SHA256 in~ (iocHashes) or SHA1 in~ (iocHashes) or MD5 in~ (iocHashes) | extend Table = "DeviceProcessEvents"),
+(DeviceFileEvents | where Timestamp > ago(lookback) | where SHA256 in~ (iocHashes) or SHA1 in~ (iocHashes) or MD5 in~ (iocHashes) | extend Table = "DeviceFileEvents"),
+(DeviceImageLoadEvents | where Timestamp > ago(lookback) | where SHA256 in~ (iocHashes) or SHA1 in~ (iocHashes) or MD5 in~ (iocHashes) | extend Table = "DeviceImageLoadEvents"),
+(DeviceEvents | where Timestamp > ago(lookback) | where SHA256 in~ (iocHashes) or SHA1 in~ (iocHashes) or MD5 in~ (iocHashes) | extend Table = "DeviceEvents"),
+(EmailAttachmentInfo | where Timestamp > ago(lookback) | where SHA256 in~ (iocHashes) | extend Table = "EmailAttachmentInfo")
+| project Timestamp, Table, DeviceName, ActionType, FileName, FolderPath, SHA256, SHA1, AccountName, InitiatingProcessFileName, InitiatingProcessCommandLine, SenderFromAddress, RecipientEmailAddress
+| order by Timestamp desc

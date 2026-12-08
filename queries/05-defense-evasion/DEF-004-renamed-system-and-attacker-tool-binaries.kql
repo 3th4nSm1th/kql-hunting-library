@@ -1,0 +1,27 @@
+// ========================================================================================
+// ID:          DEF-004
+// Title:       Renamed system and attacker tool binaries
+// Tactic:      Defense Evasion
+// MITRE:       T1036.003
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: Processes whose PE OriginalFileName identifies a LOLBin or common attacker
+//              tool (PowerShell, rundll32, certutil, PsExec, ProcDump, rclone, AdFind and
+//              others) while the on-disk file name is different. Renaming is a cheap way to
+//              slip past name-based detections.
+// Tuning:      Versioned copies like procdump64.exe are handled by the prefix check. Some
+//              vendors bundle renamed 7-Zip or curl; exclude by FolderPath.
+// Reference:   https://attack.mitre.org/techniques/T1036/003/
+// ========================================================================================
+
+let lookback = 7d;
+let watched = dynamic(["cmd","powershell","pwsh","rundll32","regsvr32","mshta","certutil","wmic","cscript","wscript","msbuild","psexec","psexesvc","procdump","bitsadmin","schtasks","reg","net","net1","rclone","7z","7za","nltest","vssadmin","wevtutil","installutil","regasm","curl","adfind","mimikatz","plink","ngrok","nanodump","sdelete"]);
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where isnotempty(ProcessVersionInfoOriginalFileName)
+| extend OrigBase = tolower(tostring(split(ProcessVersionInfoOriginalFileName, ".")[0])),
+         FileBase = tolower(tostring(split(FileName, ".")[0]))
+| where OrigBase in (watched) and OrigBase != FileBase and not(FileBase startswith OrigBase)
+| summarize Executions = count(), Devices = dcount(DeviceId), DeviceSample = make_set(DeviceName, 10), Paths = make_set(FolderPath, 10), SampleCmd = take_any(ProcessCommandLine)
+    by ProcessVersionInfoOriginalFileName, FileName, SHA1
+| order by Devices asc

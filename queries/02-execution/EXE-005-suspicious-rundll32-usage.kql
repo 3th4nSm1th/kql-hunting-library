@@ -1,0 +1,30 @@
+// ========================================================================================
+// ID:          EXE-005
+// Title:       Suspicious rundll32 usage
+// Tactic:      Execution
+// MITRE:       T1218.011
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: rundll32 with no arguments (typical of injected beacons), script execution
+//              via mshtml, exports by ordinal, DLLs in user-writable paths, comsvcs
+//              MiniDump, or non-DLL file extensions.
+// Tuning:      Control panel applets and printing generate ordinal calls; review the Reason
+//              column and exclude stable patterns.
+// Reference:   https://attack.mitre.org/techniques/T1218/011/
+// ========================================================================================
+
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where FileName =~ "rundll32.exe" or ProcessVersionInfoOriginalFileName =~ "RUNDLL32.EXE"
+| extend Reason = case(
+    ProcessCommandLine matches regex @"(?i)rundll32(\.exe)?\W?\s*$", "No arguments",
+    ProcessCommandLine matches regex @"(?i)javascript:|mshtml", "Script via mshtml",
+    ProcessCommandLine matches regex @"(?i)comsvcs(\.dll)?\W+.*minidump", "comsvcs MiniDump",
+    ProcessCommandLine matches regex @"(?i)\\(AppData|Temp|Users\\Public|ProgramData|Downloads)\\", "DLL in user-writable path",
+    ProcessCommandLine matches regex @"(?i)\.(txt|dat|log|png|jpg|gif|tmp|bin|db)\W*,", "Non-DLL extension",
+    ProcessCommandLine matches regex @",\s*#\d+", "Export by ordinal",
+    "")
+| where isnotempty(Reason)
+| project Timestamp, DeviceName, AccountName, Reason, ProcessCommandLine, InitiatingProcessFileName, InitiatingProcessCommandLine
+| order by Reason asc, Timestamp desc

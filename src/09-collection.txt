@@ -1,0 +1,143 @@
+#### ID: COL-001
+Title: Archive creation for staging, especially password-protected
+MITRE: T1560.001, T1074
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: 7-Zip, RAR, makecab, tar and Compress-Archive creating archives, with flags for password protection, header encryption and volume splitting. Password-protected archives built by shells are a strong pre-exfiltration signal.
+Tuning: Backup jobs and developers compress routinely; password flags and archives in Temp or Public are the priority.
+----
+let lookback = 7d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where ((FileName in~ ("7z.exe","7za.exe","7zr.exe","7zg.exe") or ProcessVersionInfoOriginalFileName in~ ("7z.exe","7za.exe")) and ProcessCommandLine matches regex @"(?i)\sa\s")
+     or (FileName in~ ("rar.exe","winrar.exe") and ProcessCommandLine matches regex @"(?i)\sa\s")
+     or FileName =~ "makecab.exe"
+     or (FileName in~ ("powershell.exe","pwsh.exe") and ProcessCommandLine has "Compress-Archive")
+     or (FileName =~ "tar.exe" and ProcessCommandLine matches regex @"(?i)\s-?c[a-z]*f\s")
+| extend PasswordProtected = ProcessCommandLine matches regex @"(?i)\s-p\S|\s-hp\S|\s-mhe",
+         Split = ProcessCommandLine matches regex @"(?i)\s-v\d+"
+| project Timestamp, DeviceName, AccountName, FileName, PasswordProtected, Split, ProcessCommandLine, InitiatingProcessFileName
+| order by PasswordProtected desc, Timestamp desc
+
+#### ID: COL-002
+Title: Unusual MailItemsAccessed volume or cross-mailbox access
+MITRE: T1114.002
+Platform: Defender XDR
+Tables: CloudAppEvents
+Description: Accounts or applications reading mail items from more than one mailbox, or over 1,000 access events in an hour. Associated with token theft and malicious OAuth apps bulk-reading mail.
+Tuning: Requires mailbox auditing with MailItemsAccessed (E5 or Audit Premium). Exclude journaling, archiving and eDiscovery service principals.
+----
+let lookback = 1d;
+CloudAppEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "MailItemsAccessed"
+| extend Raw = parse_json(RawEventData)
+| extend MailboxOwner = tostring(Raw.MailboxOwnerUPN), ClientAppId = tostring(Raw.ClientAppId)
+| summarize Events = count(), Mailboxes = dcount(MailboxOwner), MailboxSample = make_set(MailboxOwner, 20),
+            IPs = make_set(IPAddress, 10), Apps = make_set(ClientAppId, 10)
+    by AccountDisplayName, AccountObjectId, bin(Timestamp, 1h)
+| where Mailboxes > 1 or Events > 1000
+| order by Mailboxes desc, Events desc
+
+#### ID: COL-003
+Title: eDiscovery and compliance search activity
+MITRE: T1114.002, T1213
+Platform: Defender XDR
+Tables: CloudAppEvents
+Description: Creation, execution and export of compliance (content) searches. A compromised admin can use eDiscovery to search and export every mailbox in the tenant.
+Tuning: Legal and compliance teams use this; confirm the actor and query match an approved case.
+----
+let lookback = 30d;
+CloudAppEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("New-ComplianceSearch","Start-ComplianceSearch","New-ComplianceSearchAction","SearchCreated","SearchStarted","SearchExported","SearchExportDownloaded","ViewedSearchExported")
+| extend Params = tostring(parse_json(RawEventData).Parameters)
+| project Timestamp, AccountDisplayName, ActionType, ObjectName, IPAddress, CountryCode, Params
+| order by Timestamp desc
+
+#### ID: COL-004
+Title: Mailbox and folder delegation granted
+MITRE: T1098.002, T1114.002
+Platform: Defender XDR
+Tables: CloudAppEvents
+Description: FullAccess, SendAs, SendOnBehalf and folder-level permissions added to mailboxes. Attackers grant themselves access to executive or finance mailboxes for persistence and BEC.
+Tuning: Assistants and shared mailboxes legitimately receive delegation; verify against service desk tickets.
+----
+let lookback = 30d;
+CloudAppEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("Add-MailboxPermission","Add-RecipientPermission","Add-MailboxFolderPermission","Set-MailboxFolderPermission","Add-ADPermission","Set-Mailbox")
+| extend Params = tostring(parse_json(RawEventData).Parameters)
+| where ActionType != "Set-Mailbox" or Params has "GrantSendOnBehalfTo"
+| project Timestamp, AccountDisplayName, ActionType, ObjectName, Params, IPAddress
+| order by Timestamp desc
+
+#### ID: COL-005
+Title: Screen capture and clipboard access
+MITRE: T1113, T1115
+Platform: Defender XDR
+Tables: DeviceProcessEvents
+Description: PowerShell and other tools capturing the screen (CopyFromScreen, Windows.Forms.Screen, NirCmd, Problem Steps Recorder) or reading the clipboard.
+Tuning: Support tools and Snipping Tool do not use these command lines; PSR use by end users is occasionally legitimate.
+----
+let lookback = 30d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where ProcessCommandLine matches regex @"(?i)CopyFromScreen|System\.Windows\.Forms\.Screen|Get-Clipboard|Windows\.Forms\.Clipboard|GetClipboardData|nircmd.*savescreenshot|psr(\.exe)?\W*\s+/start"
+| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+| order by Timestamp desc
+
+#### ID: COL-006
+Title: Local data staging in temporary or public folders
+MITRE: T1074.001
+Platform: Defender XDR
+Tables: DeviceFileEvents
+Description: A single process creating 100 or more files of five or more file types in one staging directory (Public, ProgramData, Windows\Temp, PerfLogs, Recycle Bin, user Temp) within an hour. Looks like data being gathered before archiving or exfiltration.
+Tuning: Installers unpack many files into Temp; exclude msiexec and known setup programs.
+----
+let lookback = 1d;
+DeviceFileEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("FileCreated","FileRenamed")
+| where FolderPath matches regex @"(?i)^c:\\(users\\public|programdata|windows\\temp|perflogs|\$recycle\.bin|users\\[^\\]+\\appdata\\local\\temp)\\"
+| where InitiatingProcessFileName !in~ ("msiexec.exe","TiWorker.exe","setup.exe","MsMpEng.exe")
+| extend Dir = tostring(parse_path(FolderPath).DirectoryPath), Ext = tolower(tostring(split(FileName, ".")[-1]))
+| summarize Files = count(), Extensions = dcount(Ext), ExtSample = make_set(Ext, 20), FileSample = make_set(FileName, 20)
+    by DeviceName, Dir, InitiatingProcessFileName, bin(Timestamp, 1h)
+| where Files >= 100 and Extensions >= 5
+| order by Files desc
+
+#### ID: COL-007
+Title: Mass downloads from SharePoint and OneDrive
+MITRE: T1530, T1213.002
+Platform: Defender XDR
+Tables: CloudAppEvents
+Description: Accounts downloading or fully syncing 500 or more files in an hour from SharePoint Online or OneDrive, with distinct site counts and source IPs.
+Tuning: First-time OneDrive sync on a new device spikes this; check whether the IP and device are known.
+----
+let lookback = 1d;
+CloudAppEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("FileDownloaded","FileSyncDownloadedFull")
+| extend SiteUrl = tostring(parse_json(RawEventData).SiteUrl)
+| summarize Downloads = count(), Sites = dcount(SiteUrl), SiteSample = make_set(SiteUrl, 10), FileSample = make_set(ObjectName, 20), IPs = make_set(IPAddress, 10)
+    by AccountDisplayName, AccountObjectId, bin(Timestamp, 1h)
+| where Downloads >= 500
+| order by Downloads desc
+
+#### ID: COL-008
+Title: Mailbox export requests
+MITRE: T1114.002
+Platform: Defender XDR
+Tables: CloudAppEvents
+Description: New-MailboxExportRequest and related cmdlets that export a mailbox to PST, a direct method of bulk email theft by privileged accounts.
+Tuning: Very rare in most tenants; every hit should map to an approved request.
+----
+let lookback = 90d;
+CloudAppEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("New-MailboxExportRequest","Set-MailboxExportRequest","New-ManagementRoleAssignment")
+| extend Params = tostring(parse_json(RawEventData).Parameters)
+| where ActionType != "New-ManagementRoleAssignment" or Params has "Mailbox Import Export"
+| project Timestamp, AccountDisplayName, ActionType, ObjectName, Params, IPAddress
+| order by Timestamp desc

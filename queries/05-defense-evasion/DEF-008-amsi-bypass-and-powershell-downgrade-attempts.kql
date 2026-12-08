@@ -1,0 +1,31 @@
+// ========================================================================================
+// ID:          DEF-008
+// Title:       AMSI bypass and PowerShell downgrade attempts
+// Tactic:      Defense Evasion
+// MITRE:       T1562.001
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents, DeviceRegistryEvents
+// Description: Command lines referencing AmsiUtils, amsiInitFailed, AmsiScanBuffer and
+//              related strings, PowerShell launched with -Version 2 to avoid AMSI and
+//              script block logging, and deletion of AMSI provider registry keys.
+// Tuning:      Obfuscated bypasses will not match the literal strings; pair with EXE-001
+//              decoded output.
+// Reference:   https://attack.mitre.org/techniques/T1562/001/
+// ========================================================================================
+
+let lookback = 30d;
+union
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where ProcessCommandLine has_any ("AmsiUtils","amsiInitFailed","AmsiScanBuffer","amsiContext","AmsiOpenSession","amsi.dll")
+         or (FileName in~ ("powershell.exe","pwsh.exe") and ProcessCommandLine matches regex @"(?i)\s[-/]v(ersion)?\s+2(\.0)?\b")
+    | project Timestamp, DeviceName, Signal = "CommandLine", Detail = ProcessCommandLine, Account = AccountName, InitiatingProcessFileName
+),
+(
+    DeviceRegistryEvents
+    | where Timestamp > ago(lookback)
+    | where RegistryKey matches regex @"(?i)\\Software\\Microsoft\\AMSI\\Providers" and ActionType in ("RegistryKeyDeleted","RegistryValueDeleted")
+    | project Timestamp, DeviceName, Signal = "AmsiProviderRemoved", Detail = RegistryKey, Account = InitiatingProcessAccountName, InitiatingProcessFileName
+)
+| order by Timestamp desc

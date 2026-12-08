@@ -1,0 +1,24 @@
+// ========================================================================================
+// ID:          ID-012
+// Title:       Suspicious inbox rules (deletion, hiding and keyword filters)
+// Tactic:      Identity and Cloud (Entra ID / M365)
+// MITRE:       T1564.008
+// Platform:    Defender XDR
+// Tables:      CloudAppEvents
+// Description: Inbox rules that delete messages, move them to RSS, Conversation History,
+//              Archive or other low-visibility folders, mark them read, or filter on
+//              finance and security keywords. Attackers use these to hide replies and
+//              alerts during BEC.
+// Tuning:      Some users create aggressive cleanup rules; keyword rules on invoice,
+//              payment or security terms are the strongest signal.
+// Reference:   https://attack.mitre.org/techniques/T1564/008/
+// ========================================================================================
+
+let lookback = 30d;
+CloudAppEvents
+| where Timestamp > ago(lookback)
+| where ActionType in ("New-InboxRule","Set-InboxRule","UpdateInboxRules")
+| extend Params = tostring(parse_json(RawEventData).Parameters)
+| where Params matches regex @"(?i)DeleteMessage|MoveToFolder.*(RSS|Conversation History|Archive|Junk|Deleted Items|Notes)|MarkAsRead|SubjectOrBodyContainsWords.*(invoice|payment|wire|bank|password|security|phish|hack|compromise|remittance|helpdesk)|FromAddressContainsWords"
+| project Timestamp, AccountDisplayName, ActionType, IPAddress, CountryCode, Params
+| order by Timestamp desc

@@ -1,0 +1,38 @@
+// ========================================================================================
+// ID:          TRI-005
+// Title:       Process tree around a process of interest
+// Tactic:      Triage and IR Utilities
+// MITRE:       N/A
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents
+// Description: Parent, target, children and grandchildren for one process, keyed on process
+//              ID plus creation time so reused PIDs do not mix. Set targetDevice, targetPid
+//              and a timestamp near the process start.
+// Tuning:      If the parent is missing, it started before the window; widen window.
+// ========================================================================================
+
+let targetDevice = "HOSTNAME";
+let targetPid = 1234;
+let targetTime = datetime(2026-01-01T12:00:00Z);
+let window = 2h;
+let base = DeviceProcessEvents
+    | where Timestamp between ((targetTime - window) .. (targetTime + window))
+    | where DeviceName startswith targetDevice;
+let anchor = base
+    | where ProcessId == targetPid
+    | top 1 by abs(datetime_diff("second", Timestamp, targetTime)) asc;
+let tPid = toscalar(anchor | project ProcessId);
+let tCreated = toscalar(anchor | project ProcessCreationTime);
+let pPid = toscalar(anchor | project InitiatingProcessId);
+let pCreated = toscalar(anchor | project InitiatingProcessCreationTime);
+let children = base | where InitiatingProcessId == tPid and InitiatingProcessCreationTime == tCreated;
+union
+(base | where ProcessId == pPid and ProcessCreationTime == pCreated | extend Relation = "1-Parent"),
+(anchor | extend Relation = "2-Target"),
+(children | extend Relation = "3-Child"),
+(base
+ | join kind=inner (children | project ChildPid = ProcessId, ChildCreated = ProcessCreationTime) on $left.InitiatingProcessId == $right.ChildPid
+ | where InitiatingProcessCreationTime == ChildCreated
+ | extend Relation = "4-Grandchild")
+| project Relation, Timestamp, ProcessId, FileName, ProcessCommandLine, AccountName, InitiatingProcessId, InitiatingProcessFileName, SHA256
+| order by Relation asc, Timestamp asc

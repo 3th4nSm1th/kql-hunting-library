@@ -1,0 +1,29 @@
+// ========================================================================================
+// ID:          ID-005
+// Title:       Directory role assignments (privileged roles first)
+// Tactic:      Identity and Cloud (Entra ID / M365)
+// MITRE:       T1098.003
+// Platform:    Sentinel
+// Tables:      AuditLogs
+// Description: Active, eligible and PIM-activated Entra ID role assignments with actor,
+//              target and role name, flagged when the role is high privilege.
+// Tuning:      Expected for PIM activations by approved admins; unexpected actors or direct
+//              (non-PIM) Global Admin grants are critical.
+// Reference:   https://attack.mitre.org/techniques/T1098/003/
+// ========================================================================================
+
+let lookback = 30d;
+let privRoles = dynamic(["Global Administrator","Privileged Role Administrator","Privileged Authentication Administrator","Security Administrator","Exchange Administrator","SharePoint Administrator","User Administrator","Application Administrator","Cloud Application Administrator","Hybrid Identity Administrator","Authentication Administrator","Conditional Access Administrator","Intune Administrator","Helpdesk Administrator","Partner Tier2 Support","Directory Synchronization Accounts","Global Reader"]);
+AuditLogs
+| where TimeGenerated > ago(lookback)
+| where OperationName in ("Add member to role","Add eligible member to role","Add member to role completed (PIM activation)","Add scoped member to role")
+| extend Props = TargetResources[0].modifiedProperties
+| mv-apply Prop = Props on (
+    where tostring(Prop.displayName) == "Role.DisplayName"
+    | extend RoleName = trim(@'"', tostring(Prop.newValue))
+    )
+| extend Actor = coalesce(tostring(InitiatedBy.user.userPrincipalName), tostring(InitiatedBy.app.displayName)),
+         TargetUser = coalesce(tostring(TargetResources[0].userPrincipalName), tostring(TargetResources[0].displayName))
+| extend IsPrivileged = RoleName in~ (privRoles)
+| project TimeGenerated, OperationName, Result, Actor, TargetUser, RoleName, IsPrivileged
+| order by IsPrivileged desc, TimeGenerated desc

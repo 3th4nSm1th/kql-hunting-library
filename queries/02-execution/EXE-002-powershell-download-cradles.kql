@@ -1,0 +1,38 @@
+// ========================================================================================
+// ID:          EXE-002
+// Title:       PowerShell download cradles
+// Tactic:      Execution
+// MITRE:       T1059.001, T1105
+// Platform:    Defender XDR
+// Tables:      DeviceProcessEvents, DeviceEvents
+// Description: PowerShell command lines containing web download primitives, plus PowerShell
+//              sessions whose executed cmdlets combine a web request with an execution
+//              cmdlet (captured via PowerShellCommand telemetry).
+// Tuning:      Package managers, module installs and vendor scripts call Invoke-WebRequest
+//              legitimately. Focus on unusual parents and user-writable output paths.
+// Reference:   https://attack.mitre.org/techniques/T1059/001/
+// Reference:   https://attack.mitre.org/techniques/T1105/
+// ========================================================================================
+
+let lookback = 7d;
+let cradle = dynamic(["DownloadString","DownloadFile","DownloadData","WebClient","Invoke-WebRequest","Invoke-RestMethod","Start-BitsTransfer","XMLHTTP","WinHttpRequest"]);
+union
+(
+    DeviceProcessEvents
+    | where Timestamp > ago(lookback)
+    | where FileName in~ ("powershell.exe","pwsh.exe")
+    | where ProcessCommandLine has_any (cradle) or ProcessCommandLine matches regex @"(?i)\b(iwr|irm|wget|curl)\b.+https?://"
+    | project Timestamp, DeviceName, AccountName, Source = "CommandLine", Command = ProcessCommandLine, Parent = InitiatingProcessFileName
+),
+(
+    DeviceEvents
+    | where Timestamp > ago(lookback)
+    | where ActionType == "PowerShellCommand"
+    | extend Cmdlet = tostring(parse_json(AdditionalFields).Command)
+    | summarize Cmdlets = make_set(Cmdlet, 100), Timestamp = min(Timestamp)
+        by DeviceName, AccountName, InitiatingProcessId, InitiatingProcessParentFileName
+    | where Cmdlets has_any ("Invoke-WebRequest","Invoke-RestMethod","Start-BitsTransfer")
+        and Cmdlets has_any ("Invoke-Expression","Invoke-Command","Start-Process","Add-Type")
+    | project Timestamp, DeviceName, AccountName, Source = "PowerShellCommand", Command = strcat_array(Cmdlets, ", "), Parent = InitiatingProcessParentFileName
+)
+| order by Timestamp desc

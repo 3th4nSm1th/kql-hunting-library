@@ -1,0 +1,26 @@
+// ========================================================================================
+// ID:          PER-002
+// Title:       Scheduled tasks created with suspicious actions
+// Tactic:      Persistence
+// MITRE:       T1053.005
+// Platform:    Defender XDR
+// Tables:      DeviceEvents
+// Description: ScheduledTaskCreated telemetry with the task command and arguments extracted
+//              from TaskContent, flagged when the action runs script hosts, LOLBins,
+//              shells, URLs or files in user-writable paths.
+// Tuning:      TaskContent format can vary between XML and JSON; both are parsed. Software
+//              updaters create many tasks; review the Suspicious rows first.
+// Reference:   https://attack.mitre.org/techniques/T1053/005/
+// ========================================================================================
+
+let lookback = 7d;
+DeviceEvents
+| where Timestamp > ago(lookback)
+| where ActionType == "ScheduledTaskCreated"
+| extend AF = parse_json(AdditionalFields)
+| extend TaskName = tostring(AF.TaskName), TaskContent = tostring(AF.TaskContent)
+| extend TaskCommand = coalesce(extract(@"<Command>([^<]+)</Command>", 1, TaskContent), extract(@'"Command"\s*:\s*"([^"]+)"', 1, TaskContent))
+| extend TaskArgs = coalesce(extract(@"<Arguments>([^<]+)</Arguments>", 1, TaskContent), extract(@'"Arguments"\s*:\s*"([^"]+)"', 1, TaskContent))
+| extend Suspicious = strcat(TaskCommand, " ", TaskArgs) matches regex @"(?i)\\(AppData|Temp|Users\\Public|ProgramData|Downloads)\\|powershell|pwsh|cmd(\.exe)?|mshta|wscript|cscript|rundll32|regsvr32|https?://|-enc|frombase64|\.(js|vbs|hta|ps1|bat)\b"
+| project Timestamp, DeviceName, Actor = InitiatingProcessAccountName, TaskName, TaskCommand, TaskArgs, Suspicious, InitiatingProcessFileName, InitiatingProcessCommandLine
+| order by Suspicious desc, Timestamp desc
